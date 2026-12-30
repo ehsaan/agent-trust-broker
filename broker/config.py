@@ -14,6 +14,7 @@ class Config:
     model_digest: str = ""
     model_timeout: float = 120
     approval_minutes: float = 10
+    worker_socket: str = "/run/trust-worker.sock"
 
     @property
     def origin(self) -> str:
@@ -35,6 +36,7 @@ def load() -> Config:
         model_digest=e.get("MODEL_DIGEST", ""),
         model_timeout=float(e.get("MODEL_TIMEOUT", Config.model_timeout)),
         approval_minutes=float(e.get("APPROVAL_MINUTES", Config.approval_minutes)),
+        worker_socket=e.get("TRUST_WORKER", Config.worker_socket),
     )
 
 

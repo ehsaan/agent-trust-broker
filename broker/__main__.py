@@ -23,15 +23,17 @@ async def serve(cfg: config.Config):
     from .audit import Audit
     from .engine import Engine
     from .push import Push
+    from .worker import Worker
 
     sockets = systemd_sockets()
     if set(sockets) != {"mcp", "approve"}:
         raise SystemExit("start this with systemd: systemctl start trust-broker")
     vault = Vault(cfg.db, config.master_key())
     audit, push = Audit(vault), Push(cfg, vault)
+    worker = Worker(cfg.worker_socket)
     engine = Engine(vault, Policy.load(cfg.policy_file),
                     Assessor(cfg.ollama_url, cfg.model, cfg.model_digest, cfg.model_timeout),
-                    audit, cfg.approval_minutes, push.notify)
+                    audit, cfg.approval_minutes, push.notify, worker)
     sites = {"mcp": app.create(vault, engine).http_app(), "approve": approvals.create(cfg, vault, engine, audit, push)}
     servers = {n: uvicorn.Server(uvicorn.Config(a, log_level="warning", access_log=False, server_header=False,
                                                 timeout_graceful_shutdown=3)) for n, a in sites.items()}

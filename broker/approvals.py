@@ -5,7 +5,7 @@ from pathlib import Path
 import webauthn
 from starlette.applications import Starlette
 from starlette.requests import Request as Http
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 from webauthn.helpers import base64url_to_bytes, options_to_json_dict
 from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor,
@@ -196,6 +196,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             "items": [{"name": i.name, "description": i.description, "tier": i.tier, "stored": i.name in stored}
                       for i in engine.policy.items.values()],
             "orphans": sorted(stored - set(engine.policy.items)),
+            "documents": [{"id": k, **{n: d[n] for n in ("name", "client", "items", "until")}}
+                          for k, d in reversed(engine.documents.items())],
             "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
 
     # Approving
@@ -257,11 +259,22 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         push.notify()
         return {"ok": True}
 
+    async def download(http):
+        signed_in(http)
+        engine.sweep()
+        d = engine.documents.get(http.path_params["id"])
+        if d is None:
+            raise Refused("this document has expired", 404)
+        audit.write("document downloaded", d["client"], d["items"])
+        # Always a download, never a page: an agent supplied the original.
+        return Response(d["data"], media_type="application/octet-stream",
+                        headers={"Content-Disposition": f'attachment; filename="{d["name"]}"'})
+
     def api(handler):
         async def run(http):
             try:
                 result = await handler(http)
-                response = result if isinstance(result, JSONResponse) else JSONResponse(result)
+                response = result if isinstance(result, Response) else JSONResponse(result)
             except Refused as e:
                 response = JSONResponse({"error": str(e)}, e.status)
             except (Denied, ValueError) as e:
@@ -285,4 +298,5 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
     return Starlette(routes=[
         *(Route(path, file(*f)) for path, f in FILES.items()),
         Route("/api/state", api(state)),
+        Route("/api/documents/{id}", api(download)),
         *(Route(f"/api/{path}", api(h), methods=["POST"]) for path, h in posts.items())])

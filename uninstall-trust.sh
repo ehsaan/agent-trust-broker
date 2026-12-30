@@ -13,6 +13,13 @@ if [[ ${1:-} == --delete-vault ]]; then
 fi
 
 systemctl disable --now trust-broker.service trust-broker-mcp.socket trust-broker-approve.socket || true
+systemctl disable --now trust-worker.socket trust-worker.service 2>/dev/null || true
+rm -f /etc/systemd/system/trust-worker{.service,.socket}{,.bak.*}
+if [[ -f /etc/apparmor.d/trust-browser ]]; then
+    apparmor_parser -R /etc/apparmor.d/trust-browser || true
+    rm -f /etc/apparmor.d/trust-browser{,.bak.*}
+fi
+id user-trust-web >/dev/null 2>&1 && userdel user-trust-web      # it owns no files
 rm -f /etc/systemd/system/trust-broker{.service,-mcp.socket,-approve.socket}{,.bak.*} /usr/local/bin/trust-broker{,.bak.*}
 rm -rf /opt/trust-broker
 

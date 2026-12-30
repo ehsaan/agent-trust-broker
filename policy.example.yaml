@@ -14,6 +14,13 @@ items:
     tier: high
     derive:
       last4: {}                         # uses the item's tier
+    documents: true                     # may be put in a PDF or text that only you can download
+    # Web forms where it may be filled in. You approve the filling and the submitting together.
+    # forms:
+    #   - host: www.example.com
+    #     path: /apply/*                # as for api below
+    #     fields: [Social security number]   # labels on the page; without this it always asks you
+    #     also: [cdn.example.com]       # other hosts the site needs. Everything else is blocked
 
   birth_date:
     description: Date of birth, stored as 1990-12-31
@@ -24,6 +31,7 @@ items:
   home_address:
     description: Home address, with the country on the last line
     tier: medium
+    documents: true
     derive:
       country: {tier: low}
       in_eu: {tier: low}
@@ -50,5 +58,5 @@ items:
 clients:
   claude-code:
     items: ["*"]                        # or a list of names
-    actions: [derive, api_call]
+    actions: [derive, api_call, fill_form, fill_document]
     rate_per_hour: 30

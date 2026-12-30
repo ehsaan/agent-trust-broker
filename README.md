@@ -4,8 +4,13 @@ Lets AI agents use your private data (SSN, bank details, address, API tokens) wi
 An agent asks for an action. Fixed rules check it, a local model reviews it, you approve risky
 requests with a passkey on your phone, and the agent gets only the result.
 
-The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **Phase 1 is built:** `derive`
-(fixed questions such as "last 4 digits"), `api_call`, the approval site, and Claude Code setup.
+The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **Phases 1 and 2 are built:**
+
+- `derive`: fixed questions, such as "last 4 digits"
+- `api_call`: HTTPS requests in which the broker adds a token
+- `browser_*`: web forms, in the broker's own browser. You approve the page, the fields and the other contents of the form
+- `fill_document`: PDF forms and text. You download the result from the approval site; the agent never gets it
+- The approval site and Claude Code setup
 
 ## Install
 
@@ -24,6 +29,19 @@ sudo trust-broker client-add claude-code
 Run the `sudo` commands in your own terminal, not through an agent. On an iPhone, add the approval
 site to the Home Screen first, then turn on notifications there.
 
+## Update from phase 1
+
+```bash
+sudo ./update-trust.sh                   # adds the browser (about 140 MB to download) and its own system user
+sudoedit /etc/trust-broker/policy.yaml   # see policy.example.yaml
+sudo trust-broker check-policy && sudo systemctl restart trust-broker
+./clients/claude-code.sh                 # optional: updates the instructions; asks for the token
+```
+
+In the policy, add `fill_form` and `fill_document` to the client's `actions`, and `forms` or `documents: true` to the
+items that may be used that way. If a site looks broken, the agent's snapshot lists the blocked hosts; add only the ones
+you trust to `also`, because a script from such a host can read what is filled in.
+
 ## Commands
 
 | Command | Purpose |
@@ -35,9 +53,9 @@ site to the Home Screen first, then turn on notifications there.
 | `sudo trust-broker scan FOLDER` | List files that contain a stored value. Does not look inside PDF, Office or zip files |
 | `sudo ./setup-trust.sh --repin-model` | Trust the model again after updating it in Ollama |
 | `sudo ./update-trust.sh` / `uninstall-trust.sh` | Update with rollback, or remove |
-| `journalctl -u trust-broker -e` | Log |
+| `journalctl -u trust-broker -u trust-worker -e` | Log |
 
-Restarting the broker drops waiting requests and signs you out of the approval site.
+Restarting the broker drops waiting requests and filled documents, and signs you out of the approval site.
 
 ## Backup and recovery
 
@@ -56,7 +74,9 @@ run `sudo ./setup-trust.sh --restore-key`.
 
 - **Root.** Anyone with root can read the vault. That includes members of the `lxd` group if LXD is installed.
 - **Copies elsewhere,** such as PDFs, browser profiles and old chats that agents can read. `scan` helps to find some.
-- **The destination.** An approved API receives the real value.
+- **The destination.** An approved API or website receives the real value, and so do the hosts under `also`.
+- **What a website does with it.** A page can show a value in a form the broker does not recognise, such as only its
+  last digits, or a value under 4 characters outside the field it was filled in.
 - **Unusual formats in responses.** Known values are removed from responses, including common encodings, but
   a server could disguise them. Use `returns: status` where the agent does not need the response.
 - **A wrong policy.** Each `derive` answer reveals a little. Allow only what you need.
@@ -70,8 +90,13 @@ skip an approval that the rules require.
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r requirements.txt
 .venv/bin/pip install pytest pytest-asyncio
-.venv/bin/pytest                      # offline tests
-.venv/bin/pytest -m live -s           # the real local model
+.venv/bin/playwright install chromium-headless-shell   # for the browser tests, which are skipped without it
+.venv/bin/python -m pytest            # offline tests
+.venv/bin/python -m pytest -m live -s # the real local model
 ```
+
+The installer pins the browser. To update it, change `playwright` in `requirements.in`, get the version from
+`playwright install --dry-run chromium-headless-shell`, and change `BROWSER_VERSION` and `BROWSER_SHA256` in
+`setup-trust.sh`. Do this regularly: old browsers have known holes.
 
 Use fake secrets only. After changing `requirements.in`, run `pip-compile --generate-hashes --strip-extras`.

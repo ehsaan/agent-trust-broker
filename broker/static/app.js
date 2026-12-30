@@ -46,8 +46,15 @@ function requestCard(r) {
   const add = (name, value, cls) => list.append(el("dt", name), el("dd", value, cls));
   add("Sensitivity", r.tier, r.tier === "high" ? "high" : "");
   add("Allowed by rule", r.dest);
-  for (const [k, v] of Object.entries(r.params))
-    if (v !== null) add(`Request: ${k}`, typeof v === "string" ? v : JSON.stringify(v, null, 2), "agent");
+  // Form fields read better as lines than as JSON.
+  const line = (f) => `${JSON.stringify(f.field)}: ${f.item ? `your ${f.item}` : JSON.stringify(f.value)}`;
+  const names = { page: "Page", fields: "Will be filled in", others: "Already in the form, not checked by the broker" };
+  for (const [k, v] of Object.entries(r.params)) {
+    if (v === null || (Array.isArray(v) && !v.length)) continue;
+    const lines = Array.isArray(v) && v.every((f) => f && typeof f === "object" && "field" in f);
+    add(names[k] || `Request: ${k}`, lines ? v.map(line).join("\n") : typeof v === "string" ? v : JSON.stringify(v, null, 2), "agent");
+  }
+  if (r.action === "fill_form") add("If you approve", "The agent can submit this form as shown. The website receives the real values.");
   add("Reason given by the agent (not verified)", r.reason, "agent");
   add("Local review", `${r.review.verdict}${r.review.risk === null ? "" : `, risk ${r.review.risk} of 10`}. ${r.review.reasons}`);
   add("Expires", new Date(r.expires * 1000).toLocaleTimeString());
@@ -110,6 +117,14 @@ async function refresh() {
   if (changed("waiting", s.waiting)) fill("waiting", s.waiting.map(requestCard), "Nothing is waiting.");
   const items = [...s.items, ...s.orphans.map((name) => ({ name, description: "Not in the policy file", stored: true }))];
   if (changed("items", items)) fill("items", items.map(itemCard), "Add items to the policy file first.");
+  $("ready").hidden = !s.documents.length;
+  if (changed("documents", s.documents)) fill("documents", s.documents.map((d) => {
+    const card = el("div", undefined, "card"), link = el("a", "Download");
+    link.href = "/api/documents/" + encodeURIComponent(d.id); link.download = d.name;
+    card.append(el("h3", d.name), el("div", `Contains your ${d.items}. Requested by ${d.client}. Check it before you send it. `
+      + `Available until ${new Date(d.until * 1000).toLocaleTimeString()}.`), link);
+    return card;
+  }), "None.");
   if (changed("grants", s.grants)) fill("grants", s.grants.map((g) => {
     const card = el("div", undefined, "card");
     card.append(el("h3", `${g.client}: ${g.item}`), el("div", g.dest));

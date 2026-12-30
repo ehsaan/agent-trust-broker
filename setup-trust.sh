@@ -23,6 +23,12 @@ ETC=/etc/trust-broker
 STATE=/var/lib/trust-broker
 CRED=$ETC/master-key.cred
 SOCK=/run/trust-approve.sock
+WEB_USER="user-trust-web"          # runs the browser; cannot read the vault
+WORKER_SOCK=/run/trust-worker.sock
+# Chromium for Playwright (see requirements.in). Change all three together; see README, Development.
+BROWSER_VERSION=161.0.8219.4
+BROWSER_SHA256=5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430
+BROWSER_URL=https://storage.googleapis.com/chrome-for-testing-public/$BROWSER_VERSION/linux64/chrome-headless-shell-linux64.zip
 CADDYFILE=/etc/caddy/Caddyfile
 CADDY_IMPORT="import /etc/caddy/trust.d/*.caddy"
 
@@ -89,7 +95,7 @@ domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 [[ $MODEL =~ ^[A-Za-z0-9._:/-]+$ ]] || die "MODEL is not valid."
 [[ $MODEL_TIMEOUT =~ ^[0-9]+$ && $APPROVAL_MINUTES =~ ^[0-9]+$ ]] || die "MODEL_TIMEOUT and APPROVAL_MINUTES must be numbers."
 
-for tool in python3 caddy curl jq systemd-creds; do
+for tool in python3 caddy curl jq systemd-creds sha256sum ldd; do
     command -v "$tool" >/dev/null || die "$tool is missing."
 done
 python3 -c 'import venv, ensurepip' 2>/dev/null || die "Run first: apt-get install python3-venv"
@@ -103,15 +109,18 @@ fi
 
 ################################## 2. User #####################################
 
-step "2/7 System user"
+step "2/7 System users"
 
-if id "$TRUST_USER" >/dev/null 2>&1; then
-    (( $(id -u "$TRUST_USER") != 0 && $(id -u "$TRUST_USER") < 1000 )) || die "$TRUST_USER exists and is not a system user."
-    [[ $(id -Gn "$TRUST_USER") == "$TRUST_USER" ]] || die "$TRUST_USER is in extra groups: $(id -Gn "$TRUST_USER")"
-else
-    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$TRUST_USER"
-fi
-ok "$TRUST_USER has no login, no sudo and no extra groups"
+[[ $TRUST_USER != "$WEB_USER" ]] || die "TRUST_USER cannot be $WEB_USER: the browser needs its own user."
+for user in "$TRUST_USER" "$WEB_USER"; do
+    if id "$user" >/dev/null 2>&1; then
+        (( $(id -u "$user") != 0 && $(id -u "$user") < 1000 )) || die "$user exists and is not a system user."
+        [[ $(id -Gn "$user") == "$user" ]] || die "$user is in extra groups: $(id -Gn "$user")"
+    else
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$user"
+    fi
+    ok "$user has no login, no sudo and no extra groups"
+done
 
 ################################# 3. Program ###################################
 
@@ -121,7 +130,7 @@ step "3/7 Program"
 install -d -m 755 "$APP"
 rm -rf "$APP/new"
 install -d -m 755 "$APP/new"
-( cd "$SRC" && find broker clients -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
+( cd "$SRC" && find broker browser_worker clients -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
 install -m 644 "$SRC/requirements.txt" "$APP/new/requirements.txt"
 
 if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP/requirements.txt"; then
@@ -134,11 +143,31 @@ if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP
     rm -rf "$APP/venv"
     mv "$APP/venv.new" "$APP/venv"
 fi
-rm -rf "$APP/broker" "$APP/clients"
-mv "$APP/new/broker" "$APP/new/clients" "$APP/new/requirements.txt" "$APP/"
+if [[ $(cat "$APP/browser/VERSION" 2>/dev/null) != "$BROWSER_VERSION $BROWSER_SHA256" ]]; then
+    zip=$(mktemp)
+    curl -fsS --max-time 600 -o "$zip" "$BROWSER_URL" || die "Could not download the browser."
+    sha256sum --quiet -c <<< "$BROWSER_SHA256  $zip" >/dev/null 2>&1 \
+        || { rm -f "$zip"; die "The browser download does not match its expected hash. Nothing was changed."; }
+    rm -rf "$APP/browser.new"
+    install -d -m 755 "$APP/browser.new"
+    python3 -m zipfile -e "$zip" "$APP/browser.new"
+    rm -f "$zip"
+    mv "$APP/browser.new"/chrome-headless-shell-linux64/* "$APP/browser.new/"
+    rmdir "$APP/browser.new/chrome-headless-shell-linux64"
+    chmod -R u=rwX,go=rX "$APP/browser.new"
+    chmod 755 "$APP/browser.new/chrome-headless-shell"      # zipfile does not keep permissions
+    echo "$BROWSER_VERSION $BROWSER_SHA256" > "$APP/browser.new/VERSION"
+    rm -rf "$APP/browser"
+    mv "$APP/browser.new" "$APP/browser"
+fi
+if missing=$(ldd "$APP/browser/chrome-headless-shell" | grep "not found"); then
+    warn "The browser needs system libraries that are not installed:"$'\n'"$missing"
+fi
+rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients"
+mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/requirements.txt" "$APP/"
 rm -rf "$APP/new"
-( cd "$APP" && venv/bin/python -m compileall -q broker )
-ok "installed in $APP"
+( cd "$APP" && venv/bin/python -m compileall -q broker browser_worker )
+ok "installed in $APP, with browser $BROWSER_VERSION"
 
 ############################ 4. Configuration and key ###########################
 
@@ -198,7 +227,80 @@ ok "master key is sealed to this machine's TPM"
 
 ################################# 5. Service ###################################
 
-step "5/7 Service"
+step "5/7 Services"
+
+# Ubuntu lets only named programs use the kernel feature that Chromium's own sandbox needs.
+# This is the same kind of profile that Ubuntu ships for Chrome.
+if [[ -d /etc/apparmor.d ]] && command -v apparmor_parser >/dev/null; then
+    write_file /etc/apparmor.d/trust-browser 644 <<EOF
+abi <abi/4.0>,
+include <tunables/global>
+
+profile trust-browser $APP/browser/chrome-headless-shell flags=(unconfined) {
+  userns,
+}
+EOF
+    apparmor_parser -r /etc/apparmor.d/trust-browser || warn "Could not load the AppArmor profile for the browser."
+fi
+
+write_file /etc/systemd/system/trust-worker.service 644 <<EOF
+[Unit]
+Description=Trust broker, browser and PDF worker
+After=network-online.target
+Wants=network-online.target
+Requires=trust-worker.socket
+
+[Service]
+User=$WEB_USER
+Group=$WEB_USER
+WorkingDirectory=$APP
+ExecStart=$APP/venv/bin/python -P -m browser_worker
+Environment=PYTHONPATH=$APP PYTHONDONTWRITEBYTECODE=1 HOME=/tmp TRUST_BROWSER=$APP/browser/chrome-headless-shell
+UMask=0077
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+MemoryMax=3G
+TasksMax=500
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=$ETC $STATE
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Chromium's sandbox is built from these.
+RestrictNamespaces=user pid net
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox chroot
+SystemCallErrorNumber=EPERM
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+EOF
+write_file /etc/systemd/system/trust-worker.socket 644 <<EOF
+[Unit]
+Description=Trust broker, browser and PDF worker (only for the broker)
+
+[Socket]
+ListenStream=$WORKER_SOCK
+SocketUser=root
+SocketGroup=$TRUST_USER
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target
+EOF
 
 write_file /etc/systemd/system/trust-broker.service 644 <<EOF
 [Unit]
@@ -307,6 +409,9 @@ systemctl enable -q trust-broker.service trust-broker-mcp.socket trust-broker-ap
 systemctl restart trust-broker-mcp.socket trust-broker-approve.socket \
     || die "Could not open the listeners. Is port $MCP_PORT in use? See: ss -ltnp"
 systemctl start trust-broker.service
+systemctl stop trust-worker.service 2>/dev/null || true
+systemctl enable -q trust-worker.socket
+systemctl restart trust-worker.socket
 ok "trust-broker is started"
 
 ################################## 6. Caddy ####################################
@@ -361,6 +466,12 @@ if [[ $(curl -fsS --max-time 5 --unix-socket "$SOCK" http://localhost/ 2>/dev/nu
 else
     warn "The approval site does not answer. See: journalctl -u trust-broker -e"
 fi
+if [[ $(curl -s --max-time 60 --unix-socket "$WORKER_SOCK" -H "Content-Type: application/json" -d '{}' \
+        http://localhost/health) == *'"ok":true'* ]]; then
+    ok "the browser starts, inside its own sandbox"
+else
+    warn "The browser does not start, so web forms will not work. See: journalctl -u trust-worker -e"
+fi
 if curl -s --max-time 3 http://127.0.0.1:2019/config/ >/dev/null; then
     warn "Caddy's admin API is still open on port 2019. Local programs could fake the approval site."
 else
@@ -368,11 +479,12 @@ else
 fi
 if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
     exposed=0
-    for path in "$STATE/vault.db" "$CRED" "$ETC/policy.yaml" "$SOCK" \
+    for path in "$STATE/vault.db" "$CRED" "$ETC/policy.yaml" "$SOCK" "$WORKER_SOCK" \
                 "/proc/$(systemctl show -p MainPID --value trust-broker)/mem"; do
         if runuser -u "$SUDO_USER" -- test -r "$path"; then warn "$SUDO_USER can read $path"; exposed=1; fi
     done
-    (( exposed )) || ok "$SUDO_USER cannot read the vault, key, policy, approval socket or broker memory"
+    if runuser -u "$WEB_USER" -- test -r "$STATE/vault.db"; then warn "$WEB_USER can read the vault"; exposed=1; fi
+    (( exposed )) || ok "$SUDO_USER cannot read the vault, key, policy, sockets or broker memory"
 fi
 if ! getent hosts "$APPROVE_DOMAIN" >/dev/null; then
     warn "$APPROVE_DOMAIN has no DNS record yet. Add one that points to this machine's public address."

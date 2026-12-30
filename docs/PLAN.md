@@ -132,3 +132,14 @@ All made by the new scripts. **Nothing in `../setup` or `../search-mcp` is edite
 - **`user-trust-web`** is created in phase 2, with the browser worker.
 - **Medium tier:** an approval is remembered only if you tick "Remember".
 - **A request the local model denies stays denied;** it does not come to you.
+
+## Changes made while building phase 2
+
+- **The browser reaches only the hosts in the policy, from the start,** not just after a secret is filled. A proxy in the
+  worker enforces this, so it also covers redirects and web sockets.
+- **One approval covers the whole form.** You see the page, the fields to fill and everything else in the form. If any of it
+  changes before you approve, nothing is filled; afterwards the agent can only click.
+- **PDFs are uploaded** to a one-time address, because an agent cannot pass a file as text. Scripts, links, attachments and
+  other active parts are removed from the result.
+- **PDFs are handled by the worker,** in a separate process with limits, because the file comes from an agent.
+- **The browser download is pinned by hash,** like the Python packages.

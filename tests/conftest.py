@@ -15,16 +15,18 @@ REASON = "The user asked for their account balance."
 POLICY = {
     "items": {
         "ssn": {"tier": "high", "derive": {"last4": {}}, "api": [
-            {"host": "tax.example.com", "methods": ["POST"], "path": "/file", "json_field": "ssn"}]},
+            {"host": "tax.example.com", "methods": ["POST"], "path": "/file", "json_field": "ssn"}],
+            "documents": True, "forms": [{"host": "form.example.com", "path": "/apply", "fields": ["Social security number"],
+                                          "also": ["cdn.example.com"]}]},
         "bank_token": {"tier": "medium", "api": [
             {"host": "api.example.com", "methods": ["GET"], "path": "/v1/accounts/*", "header": "Authorization", "format": "Bearer {value}"},
             {"host": "api.example.com", "methods": ["GET"], "path": "/quiet", "header": "X-Key", "returns": "status"}]},
         "birth_date": {"tier": "high", "derive": {"age_over": {"tier": "low", "values": [18]}}},
-        "address": {"tier": "medium", "derive": {"country": {"tier": "low"}, "in_eu": {"tier": "low"}}},
+        "address": {"tier": "medium", "documents": True, "forms": [{"host": "form.example.com", "path": "/**"}], "derive": {"country": {"tier": "low"}, "in_eu": {"tier": "low"}}},
         "empty": {"tier": "low", "derive": {"last4": {}}},
     },
     "clients": {
-        "claude": {"items": ["*"], "actions": ["derive", "api_call"]},
+        "claude": {"items": ["*"], "actions": ["derive", "api_call", "fill_form", "fill_document"]},
         "limited": {"items": ["address"], "actions": ["derive"], "rate_per_hour": 2},
         "remote": {"items": ["*"], "actions": ["derive"], "always_approve": True},
     },

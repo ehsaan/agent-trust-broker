@@ -7,16 +7,19 @@ import asyncio, hashlib, json, logging, secrets, time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
-from .actions import api, derive
+from .actions import api, derive, document, form
 from .assessor import Assessor, Verdict
 from .audit import Audit
 from .policy import Decision, Denied, Policy
 from .vault import Vault
+from .worker import Worker, WorkerFailed
 
 log = logging.getLogger("trust.engine")
 MAX_OPEN = 10            # unfinished requests per client
 MAX_BODY = 8000
 KEEP_SECONDS = 30 * 60   # how long a finished result can be collected
+KEEP_DOCUMENTS = 2 * 3600   # how long the owner can download a filled document
+MAX_DOCUMENTS = 20
 
 
 def next_step(tier: str, always_approve: bool, granted: bool, verdict: str) -> str:
@@ -34,10 +37,11 @@ def next_step(tier: str, always_approve: bool, granted: bool, verdict: str) -> s
 class Request:
     client: str
     action: str
-    item: str
+    items: list[str]
     params: dict
     reason: str
     decision: Decision
+    context: dict = field(default_factory=dict, repr=False)   # for the action itself; not shown
     id: str = field(default_factory=lambda: secrets.token_urlsafe(12))
     created: float = field(default_factory=time.time)
     status: str = "assessing"
@@ -46,6 +50,10 @@ class Request:
     expires: float = 0
     finished: float = 0
     done: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def item(self) -> str:
+        return ", ".join(self.items)
 
     def details(self) -> dict:
         """Exactly what the owner sees and approves."""
@@ -59,11 +67,13 @@ class Request:
 
 class Engine:
     def __init__(self, vault: Vault, policy: Policy, assessor: Assessor, audit: Audit,
-                 approval_minutes: float = 10, notify=None):
+                 approval_minutes: float = 10, notify=None, worker: Worker | None = None):
         self.vault, self.policy, self.assessor, self.audit = vault, policy, assessor, audit
         self.approval_seconds = approval_minutes * 60
         self.notify = notify or (lambda: None)
+        self.worker = worker
         self.requests: dict[str, Request] = {}
+        self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
         self.tasks: set[asyncio.Task] = set()
 
@@ -78,26 +88,32 @@ class Engine:
                 entry["derive"] = {f: o["values"] or [] for f, o in i.derive.items()}
             if "api_call" in actions and i.api:
                 entry["api"] = [{"host": r.host, "methods": list(r.methods), "path": r.path} for r in i.api]
+            if "fill_form" in actions and i.forms:
+                entry["forms"] = [{"host": r.host, "path": r.path, "fields": list(r.fields) or "any"} for r in i.forms]
+            if "fill_document" in actions and i.documents:
+                entry["documents"] = True
             out.append(entry)
         return out
 
-    def submit(self, client: str, action: str, item: str, params: dict, reason: str) -> Request:
+    def submit(self, client: str, action: str, item: str | list[str], params: dict, reason: str,
+               context: dict | None = None) -> Request:
         self.sweep()
+        items = [item] if isinstance(item, str) else sorted(set(item))
         try:
             if not isinstance(reason, str) or not 10 <= len(reason.strip()) <= 500:
                 raise Denied("give a reason of 10 to 500 characters")
             if len(json.dumps(params)) > MAX_BODY:
                 raise Denied("the request is too large")
-            decision = self.policy.evaluate(client, action, item, params)
-            self._limit(client)
-            if item not in self.vault.names():
-                raise Denied("no value is stored for this item yet; ask the owner to add it")
+            decision = self.policy.evaluate_all(client, action, items, params)
+            self.limit(client)
+            if missing := set(items) - self.vault.names():
+                raise Denied(f"no value is stored yet for {', '.join(sorted(missing))}; ask the owner to add it")
         except Denied as e:
             # The item name is the agent's text here, so it goes in the cleaned-up detail.
-            self.audit.write("refused", client, action=action, asked_for=str(item)[:64], why=str(e))
+            self.audit.write("refused", client, action=action, asked_for=", ".join(map(str, items))[:200], why=str(e))
             raise
         # Copy the parameters: what is approved must be what runs.
-        r = Request(client, action, item, json.loads(json.dumps(params)), reason.strip(), decision)
+        r = Request(client, action, items, json.loads(json.dumps(params)), reason.strip(), decision, context or {})
         self.requests[r.id] = r
         self._spawn(self._process(r))
         return r
@@ -134,7 +150,8 @@ class Engine:
         r.status = "running"
         remember = remember and r.decision.tier == "medium" and not r.decision.always_approve
         if remember:
-            self.vault.grant(r.client, r.item, r.decision.dest)
+            for i in r.items:
+                self.vault.grant(r.client, i, r.decision.dest)
         self._log(r, "approved", remember=remember)
         self._spawn(self._run(r))
 
@@ -154,7 +171,7 @@ class Engine:
     def _log(self, r: Request, event: str, **detail):
         self.audit.write(event, r.client, r.item, r.decision.dest, request=r.id, **detail)
 
-    def _limit(self, client: str):
+    def limit(self, client: str):
         times, now = self.recent[client], time.time()
         while times and times[0] < now - 3600:
             times.popleft()
@@ -176,16 +193,24 @@ class Engine:
                 self._finish(r, "expired", {"note": "The owner did not respond in time."})
             elif r.finished and now > r.finished + KEEP_SECONDS:
                 del self.requests[r.id]
+        self.documents = {k: d for k, d in self.documents.items() if d["until"] > now}
+
+    def _keep(self, r: Request, name: str, data: bytes):
+        while len(self.documents) >= MAX_DOCUMENTS:
+            del self.documents[next(iter(self.documents))]
+        self.documents[r.id] = {"name": name, "client": r.client, "items": r.item, "data": data,
+                                "until": time.time() + KEEP_DOCUMENTS}
+        self.notify()
 
     async def _process(self, r: Request):
         try:
-            item = self.policy.items[r.item]
+            description = "; ".join(self.policy.items[i].description for i in r.items)
             r.verdict = v = await self.assessor.assess(
-                {"client": r.client, "item": r.item, "item_description": item.description,
+                {"client": r.client, "item": r.item, "item_description": description,
                  "tier": r.decision.tier, "action": r.action, "permitted_destination": r.decision.dest},
                 {"parameters": r.params, "reason": r.reason})
             step = next_step(r.decision.tier, r.decision.always_approve,
-                             self.vault.granted(r.client, r.item, r.decision.dest), v.verdict)
+                             all(self.vault.granted(r.client, i, r.decision.dest) for i in r.items), v.verdict)
             self._log(r, "reviewed", verdict=v.verdict, risk=v.risk, reasons=v.reasons, next=step,
                       params=r.params, reason=r.reason)
             if step == "deny":
@@ -203,16 +228,24 @@ class Engine:
 
     async def _run(self, r: Request):
         try:
-            value = self.vault.get(r.item)
-            if value is None:
+            values = {i: self.vault.get(i) for i in r.items}
+            if None in values.values():
                 raise derive.CannotDerive("the value was removed")
+            value = values[r.items[0]]
             if r.action == "derive":
                 result = derive.run(value, r.params["function"], r.params["argument"])
+            elif r.action == "fill_form":
+                result = await form.run(self.worker, r.context, values)
+            elif r.action == "fill_document":
+                name, data = await document.run(self.worker, r.context, values)
+                self._keep(r, name, data)
+                result = {"note": "The document is ready. Only the owner can download it, on the approval site, "
+                                  "within 2 hours. Tell them."}
             else:
                 result = await api.run(value, r.decision.rule, r.params, self.vault.values())
             self._log(r, "completed", status=result.get("status"))
             self._finish(r, "completed", {"result": result})
-        except (derive.CannotDerive, api.CallFailed) as e:
+        except (derive.CannotDerive, api.CallFailed, WorkerFailed) as e:
             self._log(r, "failed", why=str(e))
             self._finish(r, "failed", {"note": str(e)})
         except Exception as e:

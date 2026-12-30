@@ -35,6 +35,7 @@ else
     mv "$APP.old" "$APP"
     cp -a "$backup/vault.db" "$STATE/vault.db"
     systemctl start trust-broker
+    systemctl try-restart trust-worker 2>/dev/null || true
     healthy && echo "The previous version is running." >&2 || echo "It does not answer. See: journalctl -u trust-broker -e" >&2
     exit 1
 fi

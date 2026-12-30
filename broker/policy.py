@@ -9,7 +9,7 @@ import yaml
 from .actions import derive
 
 TIERS = ("low", "medium", "high")
-ACTIONS = ("derive", "api_call")
+ACTIONS = ("derive", "api_call", "fill_form", "fill_document")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 SAFE_HEADER = re.compile(r"^[A-Za-z0-9-]+$")
 SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.~:@!$&'()*+,;=-]*$")  # no % escapes: they hide things
@@ -40,12 +40,22 @@ class ApiRule:
 
 
 @dataclass(frozen=True)
+class FormRule:
+    host: str
+    path: str
+    fields: tuple[str, ...] = ()   # allowed field labels, simplified; empty means any, but always ask
+    also: tuple[str, ...] = ()     # other hosts the site needs, such as its CDN
+
+
+@dataclass(frozen=True)
 class Item:
     name: str
     description: str
     tier: str
     derive: dict[str, dict] = field(default_factory=dict)
     api: tuple[ApiRule, ...] = ()
+    forms: tuple[FormRule, ...] = ()
+    documents: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,16 +98,42 @@ def _tier(value, where: str) -> str:
     return value
 
 
-def _api_rule(data, where: str) -> ApiRule:
-    _only(data, {"host", "methods", "path", "header", "format", "json_field", "returns"}, where)
-    host, path = str(data.get("host", "")).lower(), str(data.get("path", ""))
-    methods = data.get("methods")
+def _host(value, where: str) -> str:
+    host = str(value or "").lower()
     if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host) or re.fullmatch(r"[0-9.]+", host):
         raise PolicyError(f"{where}: host must be one full domain name, without wildcards")
-    if not isinstance(methods, list) or not methods or any(m not in METHODS for m in methods):
-        raise PolicyError(f"{where}: methods must be a list from {', '.join(METHODS)}")
+    return host
+
+
+def _path(value, where: str) -> str:
+    path = str(value or "")
     if not SAFE_PATH.match(path) or "**" in path[:-2]:
         raise PolicyError(f"{where}: path must start with / ('**' only at the end)")
+    return path
+
+
+def simple_label(label: str) -> str:
+    """'Tax  number *:' and 'tax number' are the same field."""
+    return " ".join(label.casefold().split()).rstrip(" *:")
+
+
+def _form_rule(data, where: str) -> FormRule:
+    _only(data, {"host", "path", "fields", "also"}, where)
+    fields, also = data.get("fields") or [], data.get("also") or []
+    if not isinstance(fields, list) or any(not isinstance(f, str) or not simple_label(f) for f in fields):
+        raise PolicyError(f"{where}: fields must be a list of field labels")
+    if not isinstance(also, list):
+        raise PolicyError(f"{where}: also must be a list of hosts")
+    return FormRule(_host(data.get("host"), where), _path(data.get("path"), where),
+                    tuple(map(simple_label, fields)), tuple(_host(h, f"{where}.also") for h in also))
+
+
+def _api_rule(data, where: str) -> ApiRule:
+    _only(data, {"host", "methods", "path", "header", "format", "json_field", "returns"}, where)
+    host, path = _host(data.get("host"), where), _path(data.get("path"), where)
+    methods = data.get("methods")
+    if not isinstance(methods, list) or not methods or any(m not in METHODS for m in methods):
+        raise PolicyError(f"{where}: methods must be a list from {', '.join(METHODS)}")
     header, json_field = data.get("header"), data.get("json_field")
     if bool(header) == bool(json_field):
         raise PolicyError(f"{where}: set either header or json_field")
@@ -123,7 +159,7 @@ class Policy:
             where = f"items.{name}"
             if not NAME.match(str(name)):
                 raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
-            _only(d, {"description", "tier", "derive", "api"}, where)
+            _only(d, {"description", "tier", "derive", "api", "forms", "documents"}, where)
             tier = _tier(d.get("tier"), where)
             functions = {}
             for fn, opts in (d.get("derive") or {}).items():
@@ -137,7 +173,11 @@ class Policy:
                 functions[fn] = {"tier": _tier(opts.get("tier", tier), f"{where}.derive.{fn}"),
                                  "values": opts.get("values")}
             rules = tuple(_api_rule(r, f"{where}.api[{i}]") for i, r in enumerate(d.get("api") or []))
-            self.items[name] = Item(name, str(d.get("description", "")), tier, functions, rules)
+            forms = tuple(_form_rule(r, f"{where}.forms[{i}]") for i, r in enumerate(d.get("forms") or []))
+            if type(d.get("documents", False)) is not bool:
+                raise PolicyError(f"{where}: documents is true or false")
+            self.items[name] = Item(name, str(d.get("description", "")), tier, functions, rules, forms,
+                                    d.get("documents", False))
         for name, d in (data.get("clients") or {}).items():
             where = f"clients.{name}"
             if not NAME.match(str(name)):
@@ -199,7 +239,41 @@ class Policy:
             if rule.json_field and (not isinstance(body, dict) or rule.json_field in body):
                 raise Denied(f"body must be a JSON object without '{rule.json_field}'; the broker adds it")
             return Decision(it.tier, f"{method} https://{rule.host}{rule.path}", c.always_approve, rule)
+        if action == "fill_form":
+            url = urlsplit(params["page"])
+            on_page = [r for r in it.forms if url.scheme == "https" and url.netloc.lower() == r.host
+                       and _path_matches(r.path, url.path or "/")]
+            labels = {simple_label(f["field"]) for f in params["fields"] if f["item"] == item}
+            rule = next((r for r in on_page if r.fields and labels <= set(r.fields)), None) \
+                or next((r for r in on_page if not r.fields), None)
+            if rule is None:
+                raise Denied(f"{item} may not be put in this field on this page; see list_items")
+            return Decision(it.tier, f"form https://{rule.host}{rule.path}", c.always_approve or not rule.fields)
+        if action == "fill_document":
+            if not it.documents:
+                raise Denied(f"{item} may not be used in documents")
+            return Decision(it.tier, "a document that only the owner can download", c.always_approve)
         raise Denied("unknown action")
+
+    def evaluate_all(self, client: str, action: str, items: list[str], params: dict) -> Decision:
+        """One decision for a request that uses several items: the strictest of them."""
+        all = [self.evaluate(client, action, i, params) for i in items]
+        if not all:
+            raise Denied("name at least one item")
+        if len(all) == 1:
+            return all[0]
+        return Decision(max((d.tier for d in all), key=TIERS.index), "; ".join(sorted({d.dest for d in all})),
+                        any(d.always_approve for d in all))
+
+    def site_hosts(self, client: str, url: str) -> list[str]:
+        """The hosts a browser session may reach if it opens this URL."""
+        if "fill_form" not in self.client(client).actions:
+            raise Denied("this client may not use the browser")
+        host, _ = check_url(url)
+        rules = [r for i in self.visible(client) for r in i.forms if r.host == host]
+        if not rules:
+            raise Denied("this site is not in the policy; see 'forms' in list_items")
+        return sorted({host, *(h for r in rules for h in r.also)})
 
 
 def check_url(url: str) -> tuple[str, str]:

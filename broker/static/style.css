@@ -18,6 +18,7 @@ label.check { display: flex; gap: .6rem; align-items: center; min-height: 44px; 
 input[type=checkbox] { width: 22px; min-height: 22px; }
 .card { border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin: .8rem 0; }
 .card h3 { margin: 0 0 .5rem; font-size: 1rem; overflow-wrap: anywhere; }
+.card a { color: var(--accent); display: inline-block; padding: .6rem 0; }
 .row { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .8rem; }
 dl { margin: 0; } dt { font-size: .85rem; opacity: .75; margin-top: .5rem; }
 dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
