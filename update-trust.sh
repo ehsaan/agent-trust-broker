@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 #
 # Updates the installed broker from this folder. Goes back to the old version if the new one fails.
-#   sudo ./update-trust.sh
+# Used by: sudo trust-broker update. Run it directly only for a version that does not have that command.
 
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run this with sudo: sudo $0" >&2; exit 1; }
 SRC=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 APP=/opt/trust-broker STATE=/var/lib/trust-broker BACKUPS=/var/backups/trust-broker
+if [[ -f $APP/admin/update.sh && $SRC != /var/lib/trust-source/new ]]; then
+    echo "Use: sudo trust-broker update --from $SRC" >&2; exit 1
+fi
 [[ -d $APP && -f $STATE/vault.db ]] || { echo "Not installed yet. Run setup-trust.sh first." >&2; exit 1; }
 
 healthy() {
@@ -24,7 +27,8 @@ cp -a "$STATE/vault.db" "$backup/"          # still encrypted
 rm -rf "$APP.old"
 cp -a "$APP" "$APP.old"
 
-if "$SRC/setup-trust.sh" "$@" && healthy; then
+if TRUST_UPDATING=1 bash "$SRC/setup-trust.sh" "$@" && healthy; then
+    "$APP/admin/update.sh" remember "$SRC"
     rm -rf "$APP.old"
     find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort | head -n -5 | xargs -r rm -rf --
     echo "Updated. The previous vault is saved in $backup"

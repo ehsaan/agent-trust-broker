@@ -21,7 +21,8 @@ MAX_OPEN = 10            # unfinished requests per client
 MAX_BODY = 8000
 KEEP_SECONDS = 30 * 60   # how long a finished result can be collected
 KEEP_DOCUMENTS = 2 * 3600   # how long the owner can download a filled document
-MAX_DOCUMENTS = 20
+MAX_DOCUMENTS = 10       # per client
+MAX_REFUSED = 20         # refusals per client and hour that are recorded
 
 
 def next_step(tier: str, always_approve: bool, granted: bool, verdict: str) -> str:
@@ -79,6 +80,7 @@ class Engine:
         self.uploads = Uploads()               # blank forms
         self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
+        self.refusals: dict[str, deque] = defaultdict(deque)
         self.tasks: set[asyncio.Task] = set()
 
     # For agents
@@ -114,7 +116,7 @@ class Engine:
                 raise Denied(f"no value is stored yet for {', '.join(sorted(missing))}; ask the owner to add it")
         except Denied as e:
             # The item name is the agent's text here, so it goes in the cleaned-up detail.
-            self.audit.write("refused", client, action=action, asked_for=", ".join(map(str, items))[:200], why=str(e))
+            self.refused(client, action=action, asked_for=", ".join(map(str, items))[:200], why=str(e))
             raise
         # Copy the parameters: what is approved must be what runs.
         r = Request(client, action, items, json.loads(json.dumps(params)), reason.strip(), decision, context or {})
@@ -146,7 +148,7 @@ class Engine:
         self.sweep()
         return [r for r in self.requests.values() if r.status == "waiting_for_owner"]
 
-    def approve(self, id: str, expected_hash: bytes, remember: bool):
+    def approve(self, id: str, expected_hash: bytes, remember: bool, by: str = ""):
         """Called only after a passkey signed this request. Works once."""
         r = next((r for r in self.waiting() if r.id == id), None)
         if r is None or r.hash() != expected_hash:
@@ -156,7 +158,7 @@ class Engine:
         if remember:
             for i in r.items:
                 self.vault.grant(r.client, i, r.decision.dest)
-        self._log(r, "approved", remember=remember)
+        self._log(r, "approved", remember=remember, passkey=by)
         self._spawn(self._run(r))
 
     def deny(self, id: str):
@@ -174,6 +176,16 @@ class Engine:
 
     def _log(self, r: Request, event: str, **detail):
         self.audit.write(event, r.client, r.item, r.decision.dest, request=r.id, **detail)
+
+    def refused(self, client: str, **detail):
+        """Record a refusal, but not without end: an agent could push everything else out of view."""
+        times, now = self.refusals[client], time.time()
+        while times and times[0] < now - 3600:
+            times.popleft()
+        if len(times) < MAX_REFUSED:
+            times.append(now)
+            self.audit.write("refused", client, **detail,
+                             **({"note": "more refusals in this hour are not recorded"} if len(times) == MAX_REFUSED else {}))
 
     def limit(self, client: str):
         times, now = self.recent[client], time.time()
@@ -204,8 +216,9 @@ class Engine:
         self.documents = {k: d for k, d in self.documents.items() if d["until"] > now}
 
     def _keep(self, r: Request, name: str, data: bytes):
-        while len(self.documents) >= MAX_DOCUMENTS:
-            del self.documents[next(iter(self.documents))]
+        mine = [k for k, d in self.documents.items() if d["client"] == r.client]
+        for k in mine[:max(0, len(mine) - MAX_DOCUMENTS + 1)]:   # the oldest make room
+            del self.documents[k]
         self.documents[r.id] = {"name": name, "client": r.client, "items": r.item, "data": data,
                                 "until": time.time() + KEEP_DOCUMENTS}
         self.notify()

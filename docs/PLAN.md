@@ -203,6 +203,13 @@ There is no button to turn it on.
 
 ## Added after phase 4
 
+- **Changing a stored value needs a passkey,** for that name and value only. Removing a passkey ends its sessions.
+- **Strangers cannot block sign-in.** The broker stores nothing for a sign-in until a passkey was accepted.
+- **"Remember" is narrower.** It never covers documents, and ends when the value or the agent's token is replaced.
+- **`trust-broker update`** installs a copy that only root can change, after showing every difference. The source folder is
+  writable by agents, and its scripts ran as root unseen.
+- **`trust-broker backup` and `check-backup`.** The check opens the copy with the recovery key, as a temporary user.
+
 - **The form lock and masking were tightened** after the threat model. An approved form stays locked until another page loads,
   also when the filled fields are hidden. Pages are masked only once a private value was filled in, and such a session accepts a
   limited amount of typed text, because masking otherwise confirms an agent's guesses.

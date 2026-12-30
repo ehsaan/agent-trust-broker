@@ -43,7 +43,7 @@ class Browser:
             hosts = self.engine.policy.site_hosts(client, url)
             self.engine.limit(client)
         except Denied as e:
-            self.engine.audit.write("refused", client, action="browser_open", url=str(url)[:300], why=str(e))
+            self.engine.refused(client, action="browser_open", url=str(url)[:300], why=str(e))
             raise
         mine = [s for s, c in self.owners.items() if c == client]
         for old in mine[:max(0, len(mine) - MAX_OPEN + 1)]:

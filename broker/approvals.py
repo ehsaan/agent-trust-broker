@@ -1,5 +1,5 @@
 """The owner's website: passkey sign-in, approvals, entering secrets, history."""
-import base64, hashlib, json, logging, secrets, time, unicodedata
+import base64, hashlib, hmac, json, logging, re, secrets, time, unicodedata
 from pathlib import Path
 
 import webauthn
@@ -44,9 +44,21 @@ class Refused(Exception):
         self.status = status
 
 
+LOOKALIKE = re.compile(r"[^\W\d_]+")
+OTHER_ALPHABETS = ("CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "COPTIC")
+
+
+def _mixed(word: re.Match) -> str:
+    """Show the odd letters of a word that mixes alphabets, such as a Cyrillic a in 'paypal'."""
+    if not re.search("[A-Za-z]", word[0]):
+        return word[0]
+    return "".join(f"\\u{{{ord(c):x}}}" if unicodedata.name(c, "").startswith(OTHER_ALPHABETS) else c for c in word[0])
+
+
 def visible(value):
-    """Show invisible and direction-changing characters, so agent text cannot disguise itself."""
+    """Show invisible, direction-changing and lookalike characters, so agent text cannot disguise itself."""
     if isinstance(value, str):
+        value = LOOKALIKE.sub(_mixed, value)
         return "".join(c if c == "\n" or unicodedata.category(c)[0] != "C" else f"\\u{{{ord(c):x}}}" for c in value)
     if isinstance(value, dict):
         return {visible(k): visible(v) for k, v in value.items()}
@@ -77,17 +89,50 @@ class Challenges:
         return found[1], found[2]
 
 
+class SignIns:
+    """Challenges for signing in. Anyone may ask for one, so nothing is stored until a passkey has signed it:
+    otherwise strangers could use up the space and keep the owner out."""
+
+    def __init__(self):
+        self.key, self.used = secrets.token_bytes(32), {}
+
+    def _mac(self, data: bytes) -> bytes:
+        return hmac.digest(self.key, data, "sha256")
+
+    def new(self) -> tuple[str, bytes]:
+        data = int(time.time() + CHALLENGE_SECONDS).to_bytes(8, "big") + secrets.token_bytes(16)
+        return (data + self._mac(data)).hex(), self._mac(b"challenge" + data)
+
+    def check(self, id) -> bytes:
+        try:
+            raw = bytes.fromhex(id)
+        except (TypeError, ValueError):
+            raw = b""
+        data, now = raw[:24], time.time()
+        if len(raw) != 56 or not hmac.compare_digest(raw[24:], self._mac(data)) \
+                or int.from_bytes(data[:8], "big") < now or data in self.used:
+            raise Refused("this step has expired; try again")
+        return self._mac(b"challenge" + data)
+
+    def use(self, id: str):
+        """Called once a passkey was accepted, so that the same answer does not work twice."""
+        now = time.time()
+        self.used = {d: t for d, t in self.used.items() if t > now}
+        self.used[bytes.fromhex(id)[:24]] = now + CHALLENGE_SECONDS
+
+
 def approval_challenge(request_hash: bytes, remember: bool, nonce: bytes) -> bytes:
     """What the passkey signs: this exact request, this choice, once."""
     return hashlib.sha256(b"approve\0" + request_hash + bytes([remember]) + nonce).digest()
 
 
 def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Push) -> Starlette:
-    challenges = Challenges()
-    sessions: dict[str, float] = {}
+    challenges, signins = Challenges(), SignIns()
+    sessions: dict[str, tuple[float, bytes]] = {}   # cookie -> until when, and the passkey that signed in
 
     def signed_in(http: Http):
-        if sessions.get(http.cookies.get(COOKIE, ""), 0) < time.time():
+        until, passkey = sessions.get(http.cookies.get(COOKIE, ""), (0, b""))
+        if until < time.time() or vault.passkey(passkey) is None:   # removing a passkey ends its sessions
             raise Refused("sign in first", 401)
 
     async def raw_body(http: Http, limit: int) -> bytes:
@@ -122,7 +167,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             allow_credentials=[PublicKeyCredentialDescriptor(id=i) for i in vault.passkey_ids()],
             user_verification=UserVerificationRequirement.REQUIRED))
 
-    def check_passkey(credential, challenge: bytes):
+    def check_passkey(credential, challenge: bytes) -> bytes:
         try:
             id = base64url_to_bytes(credential["rawId"])
             public_key, count = vault.passkey(id)
@@ -134,6 +179,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             log.warning("passkey refused: %s", type(e).__name__)
             raise Refused("the passkey was not accepted", 403) from None
         vault.used_passkey(id, done.new_sign_count)
+        return id
 
     # Enrolling and signing in
     async def enroll_start(http):
@@ -168,18 +214,19 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
 
     async def login_start(http):
         await body(http)
-        challenge = secrets.token_bytes(32)
-        return {"id": challenges.add("login", challenge), "options": passkey_options(challenge)}
+        id, challenge = signins.new()
+        return {"id": id, "options": passkey_options(challenge)}
 
     async def login_finish(http):
         data = await body(http)
-        challenge, _ = challenges.take("login", data.get("id"))
-        check_passkey(data.get("credential"), challenge)
+        passkey = check_passkey(data.get("credential"), signins.check(data.get("id")))
+        signins.use(data["id"])
+        audit.write("signed in", passkey=vault.passkey_label(passkey))
         now = time.time()
-        for token in [t for t, until in sessions.items() if until < now]:
+        for token in [t for t, (until, _) in sessions.items() if until < now]:
             del sessions[token]
         token = secrets.token_urlsafe(32)
-        sessions[token] = now + SESSION_SECONDS
+        sessions[token] = now + SESSION_SECONDS, passkey
         response = JSONResponse({"ok": True})
         response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, path="/", secure=True, httponly=True,
                             samesite="strict")
@@ -224,8 +271,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         signed_in(http)
         data = await body(http)
         challenge, (id, hash, remember) = challenges.take("approve", data.get("id"))
-        check_passkey(data.get("credential"), challenge)
-        engine.approve(id, hash, remember)
+        passkey = check_passkey(data.get("credential"), challenge)
+        engine.approve(id, hash, remember, vault.passkey_label(passkey))
         return {"ok": True}
 
     async def deny(http):
@@ -249,25 +296,44 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         audit.write("web access turned off")
         return {"ok": True}
 
-    # Secrets: they go in, but there is no way to read them back
-    async def set_item(http):
-        signed_in(http)
-        data = await body(http)
-        name, value = text(data, "name"), text(data, "value", 10_000)
-        if name not in engine.policy.items:
-            raise Refused("this item is not in the policy file")
-        vault.set(name, value)
-        audit.write("value stored", item=name)
-        return {"ok": True}
+    # Secrets: they go in, but there is no way to read them back. Each change needs a passkey, for this
+    # name and value only: a session alone must not be able to swap a bank account number.
+    def change(data: dict, delete: bool) -> tuple[str, str | None, bytes]:
+        name = text(data, "name")
+        if delete:
+            if name not in vault.names():
+                raise Refused("no value is stored for this item", 404)
+            value = None
+        else:
+            value = text(data, "value", 10_000)
+            if name not in engine.policy.items:
+                raise Refused("this item is not in the policy file")
+        return name, value, hashlib.sha256(json.dumps([name, value]).encode()).digest()
 
-    async def delete_item(http):
-        signed_in(http)
-        name = text(await body(http), "name")
-        if name not in vault.names():
-            raise Refused("no value is stored for this item", 404)
-        vault.delete(name)
-        audit.write("value deleted", item=name)
-        return {"ok": True}
+    def start_change(kind: str):
+        async def start(http):
+            signed_in(http)
+            digest = change(await body(http), kind == "delete")[2]
+            challenge = hashlib.sha256(kind.encode() + b"\0" + digest + secrets.token_bytes(32)).digest()
+            return {"id": challenges.add(kind, challenge, digest), "options": passkey_options(challenge)}
+        return start
+
+    def finish_change(kind: str):
+        async def finish(http):
+            signed_in(http)
+            data = await body(http)
+            challenge, approved = challenges.take(kind, data.get("id"))
+            name, value, digest = change(data, kind == "delete")
+            if digest != approved:
+                raise Refused("this is not what the passkey was asked for", 403)
+            by = vault.passkey_label(check_passkey(data.get("credential"), challenge))
+            if value is None:
+                vault.delete(name)
+            else:
+                vault.set(name, value)
+            audit.write("value deleted" if value is None else "value stored", item=name, passkey=by)
+            return {"ok": True}
+        return finish
 
     async def subscribe(http):
         signed_in(http)
@@ -330,8 +396,9 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
 
     posts = {"enroll/start": enroll_start, "enroll/finish": enroll_finish, "login/start": login_start,
              "login/finish": login_finish, "logout": logout, "approve/start": approve_start,
-             "approve/finish": approve_finish, "deny": deny, "revoke": revoke, "items/set": set_item,
-             "items/delete": delete_item, "push": subscribe,
+             "approve/finish": approve_finish, "deny": deny, "revoke": revoke,
+             "items/set/start": start_change("set"), "items/set/finish": finish_change("set"),
+             "items/delete/start": start_change("delete"), "items/delete/finish": finish_change("delete"), "push": subscribe,
              "web/off": web_off, "forms/add": add_form, "forms/delete": delete_form}
     return Starlette(routes=[
         *(Route(path, file(*f)) for path, f in FILES.items()),

@@ -34,7 +34,7 @@ site to the Home Screen first, then turn on notifications there.
 ## Update from an earlier phase
 
 ```bash
-sudo ./update-trust.sh                   # adds the browser (about 140 MB to download) and its own system user
+sudo trust-broker update                 # shows what changed, then asks. If it does not know 'update': sudo ./update-trust.sh
 sudoedit /etc/trust-broker/policy.yaml   # see policy.example.yaml
 sudo trust-broker check-policy && sudo systemctl restart trust-broker
 ./clients/connect.sh claude-code         # optional: updates the instructions; asks for the token
@@ -49,7 +49,7 @@ you trust to `also`, because a script from such a host can read what is filled i
 **Gemini CLI on this machine:** install it (`npm install -g @google/gemini-cli`), add a `gemini-cli` client to the policy,
 restart the broker, then run `sudo trust-broker client-add gemini-cli` and `./clients/connect.sh gemini-cli`.
 
-**Another machine in your network:** set `MCP_DOMAIN` in `trust.conf` and run `sudo ./setup-trust.sh`. Add a client with
+**Another machine in your network:** set `MCP_DOMAIN` in `trust.conf` and run `sudo trust-broker update`. Add a client with
 `remote: true` to the policy, restart the broker and create its token. Then, from this folder:
 
 ```bash
@@ -69,7 +69,7 @@ Off by default, because it is the only part that agents reach over the internet.
 
 1. Create a DNS record for `LOGIN_DOMAIN` that points to this machine's public address.
 2. In `trust.conf`, set `WEB_ACCESS="yes"`. In `/etc/trust-broker/policy.yaml`, add a client with `web: true`.
-3. Run `sudo ./setup-trust.sh`. It installs [Pocket ID](https://pocket-id.org) for the login, and at the end of step 6
+3. Run `sudo trust-broker update`. It installs [Pocket ID](https://pocket-id.org) for the login, and at the end of step 6
    shows the URL, client ID and secret to enter in Claude under Settings > Connectors > Add custom connector.
 4. Run `sudo trust-broker web login-link`, open the link and add a passkey. Then click Connect in Claude.
    If you missed the values of step 3, `sudo trust-broker web new-secret` shows them with a new secret.
@@ -107,28 +107,32 @@ needs a random address, given to your signed-in chat, that works once and for 10
 | `sudo trust-broker client-add NAME` / `client-remove NAME` | Create, replace or revoke an agent token |
 | `sudo trust-broker enroll-code` / `passkey-remove ID` | Add or remove a passkey |
 | `sudo trust-broker scan FOLDER` | List files that contain a stored value. Does not look inside PDF, Office or zip files |
-| `sudo ./setup-trust.sh --repin-model` | Trust the model again after updating it in Ollama |
-| `sudo ./update-trust.sh` / `uninstall-trust.sh` | Update with rollback, or remove |
+| `sudo trust-broker update --repin-model` | Trust the model again after updating it in Ollama |
+| `sudo trust-broker update` | Install the source folder, after showing what changed. Goes back if the new version fails. Also applies `trust.conf` |
+| `sudo trust-broker backup FILE` / `check-backup FILE` | Copy the encrypted vault and the policy, or check that your recovery key opens a copy |
+| `sudo ./uninstall-trust.sh` | Remove it |
 | `journalctl -u trust-broker -u trust-worker -u trust-login -e` | Log |
 
 Restarting the broker drops waiting requests and filled documents, and signs you out of the approval site.
 
 ## Backup and recovery
 
-Copy `/var/lib/trust-broker/vault.db` and `/etc/trust-broker/policy.yaml` elsewhere. The vault is encrypted,
-and useless without the recovery key. On a new machine, put `vault.db` in `/var/lib/trust-broker/`, then
+Run `sudo trust-broker backup FILE`, then `sudo trust-broker check-backup FILE` with your recovery key, and keep both files
+on another device. Values are encrypted, and lost without the recovery key; item names and the history are readable. On a new machine, put `vault.db` in `/var/lib/trust-broker/`, then
 run `sudo ./setup-trust.sh --restore-key`.
 
 ## Changes to Caddy
 
 - The site is in `/etc/caddy/trust.d/trust.caddy`, loaded by one `import` line at the end of the Caddyfile.
-  If another script rewrites the Caddyfile, run `setup-trust.sh` again.
+  If another script rewrites the Caddyfile, run `sudo trust-broker update --repin-model`: it also restores this line.
 - Caddy's admin API moves from port 2019 to a private socket. It has no login, so on port 2019 any
   local program could replace the approval site with a fake one. `systemctl reload caddy` still works.
 
 ## What it does not protect against
 
 - **Root.** Anyone with root can read the vault. That includes members of the `lxd` group if LXD is installed.
+- **Changes you do not read.** Agents can edit the source folder. `update` shows every change before it runs as root, but only you
+  can judge them.
 - **Copies elsewhere,** such as PDFs, browser profiles and old chats that agents can read. `scan` helps to find some.
 - **The destination.** An approved API or website receives the real value, and so do the hosts under `also`.
 - **What a website does with it.** A page can show a value in a form the broker does not recognise, such as only its

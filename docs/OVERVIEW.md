@@ -24,7 +24,7 @@ the chat, but the document, website or service itself receives the real value.
 | Tier | When it asks you | Use it for |
 |---|---|---|
 | 🟢 low | Only if the local model has doubts | Country, "over 18?" |
-| 🟠 medium | Until you tick "Remember" for that agent and destination | Address, phone, limited API tokens |
+| 🟠 medium | Until you tick "Remember" for that agent and destination. Documents always ask | Address, phone, limited API tokens |
 | 🔴 high | Every time | SSN, passport, bank account |
 
 Claude on the web and in the app asks you every time, whatever the tier.

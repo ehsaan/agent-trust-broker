@@ -21,9 +21,12 @@ def create(browser: Browser) -> Starlette:
         await browser.start()
         return {"ok": True}
 
+    one_at_a_time = asyncio.Lock()   # each PDF job may use a third of the memory
+
     def job(op):
         async def run(**data):
-            return await pdf.run({"op": op, **data})
+            async with one_at_a_time:
+                return await pdf.run({"op": op, **data})
         return run
 
     def handler(f):

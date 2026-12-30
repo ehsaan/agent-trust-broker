@@ -217,7 +217,7 @@ status() {
 exec 9> "$RUN/trust-web.lock" && flock -w 120 9 || die "Another change is still running."
 case ${1:-} in
     on)
-        [[ $WEB_ACCESS == yes ]] || die "Set WEB_ACCESS=\"yes\" in trust.conf and run setup-trust.sh first."
+        [[ $WEB_ACCESS == yes ]] || die "Set WEB_ACCESS=\"yes\" in trust.conf and run: sudo trust-broker update"
         turn_on ;;
     off) turn_off remember ;;
     status) status ;;

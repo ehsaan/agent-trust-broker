@@ -24,6 +24,21 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def check_copy(data: bytes, key: bytes) -> tuple[list[str], list[str]]:
+    """Open a backup in memory. Returns the names of the items that can be decrypted, and of those that cannot."""
+    db, aes, good, bad = sqlite3.connect(":memory:"), AESGCM(key), [], []
+    db.deserialize(data)
+    for name, nonce, sealed in db.execute("SELECT name, nonce, data FROM sealed ORDER BY name").fetchall():
+        try:
+            aes.decrypt(nonce, sealed, name.encode())
+            good.append(name)
+        except InvalidTag:
+            bad.append(name)
+    if "_check" not in good:
+        raise WrongKey("this recovery key does not open this backup")
+    return [n[5:] for n in good if n.startswith("item:")], [n.removeprefix("item:") for n in bad]
+
+
 class Vault:
     """Names starting with '_' are internal; 'item:NAME' entries are the user's secrets."""
 
@@ -55,13 +70,20 @@ class Vault:
 
     # Secrets
     def set(self, item: str, value: str):
+        self._forget(item)
         self._seal(f"item:{item}", value.encode())
+
+    def _forget(self, item: str):
+        """What the owner chose to remember was about the old value."""
+        with self.db:
+            self.db.execute("DELETE FROM grants WHERE item=?", (item,))
 
     def get(self, item: str) -> str | None:
         data = self._open(f"item:{item}")
         return None if data is None else data.decode()
 
     def delete(self, item: str):
+        self._forget(item)
         with self.db:
             self.db.execute("DELETE FROM sealed WHERE name=?", (f"item:{item}",))
 
@@ -84,6 +106,7 @@ class Vault:
         """Create a client, or replace its token. Only a hash is stored."""
         token = "tb_" + secrets.token_urlsafe(32)
         with self.db:
+            self.db.execute("DELETE FROM grants WHERE client=?", (name,))
             self.db.execute("INSERT OR REPLACE INTO clients VALUES (?,?,?)", (name, digest(token), time.time()))
         return token
 
@@ -122,6 +145,10 @@ class Vault:
 
     def passkey(self, id: bytes):
         return self.db.execute("SELECT public_key, sign_count FROM passkeys WHERE id=?", (id,)).fetchone()
+
+    def passkey_label(self, id: bytes) -> str:
+        row = self.db.execute("SELECT label FROM passkeys WHERE id=?", (id,)).fetchone()
+        return f"{row[0]} ({id.hex()[:12]})" if row else "removed"
 
     def passkey_ids(self) -> list[bytes]:
         return [r[0] for r in self.db.execute("SELECT id FROM passkeys")]

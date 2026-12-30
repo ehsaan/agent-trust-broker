@@ -262,7 +262,8 @@ class Policy:
         if action == "fill_document":
             if not it.documents:
                 raise Denied(f"{item} may not be used in documents")
-            return Decision(it.tier, "a document that only the owner can download", c.always_approve)
+            # Every document is different, so approving one is never remembered for the next.
+            return Decision(it.tier, "a document that only the owner can download", c.always_approve or it.tier != "low")
         raise Denied("unknown action")
 
     def evaluate_all(self, client: str, action: str, items: list[str], params: dict) -> Decision:

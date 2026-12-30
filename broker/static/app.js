@@ -32,7 +32,7 @@ async function usePasskey(kind, data) {
   const start = await call(kind + "/start", data);
   const credential = await navigator.credentials.get({
     publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(start.options) });
-  return call(kind + "/finish", { id: start.id, credential: credential.toJSON() });
+  return call(kind + "/finish", { ...data, id: start.id, credential: credential.toJSON() });
 }
 
 function show(signedIn) {
@@ -88,14 +88,14 @@ function itemCard(i) {
     input.required = true; input.autocomplete = "off"; input.spellcheck = false; input.rows = 3;
     label.append(input); form.append(label, save);
     form.onsubmit = (e) => { e.preventDefault(); attempt(save, async () => {
-      await call("items/set", { name: i.name, value: input.value.trim() });
+      await usePasskey("items/set", { name: i.name, value: input.value.trim() });
       input.value = ""; form.remove(); await refresh(); say(`Saved ${i.name}.`);
     }); };
     card.append(form); input.focus();
   }));
   if (i.stored) row.append(button("Delete", "bad", async () => {
     if (!confirm(`Delete the stored value of ${i.name}?`)) return;
-    await call("items/delete", { name: i.name }); await refresh(); say(`Deleted ${i.name}.`);
+    await usePasskey("items/delete", { name: i.name }); await refresh(); say(`Deleted ${i.name}.`);
   }));
   card.append(row);
   return card;

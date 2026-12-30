@@ -16,6 +16,7 @@
 
 set -euo pipefail
 umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SRC=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 APP=/opt/trust-broker
@@ -75,6 +76,10 @@ for arg in "$@"; do
         *) die "Unknown option: $arg" ;;
     esac
 done
+# Once installed, updates go through a copy that only root can change, after showing you what is different.
+if [[ -f $APP/admin/update.sh && $SRC != /var/lib/trust-source/new && $RESTORE_KEY == 0 ]]; then
+    die "Already installed. Use: sudo trust-broker update --from $SRC"
+fi
 
 APPROVE_DOMAIN="" MCP_DOMAIN="" LOGIN_DOMAIN="" TRUST_USER="" MCP_PORT="" OLLAMA_URL="" MODEL=""
 MODEL_TIMEOUT="" APPROVAL_MINUTES="" MCP_ALLOW="private_ranges"
@@ -148,7 +153,7 @@ step "3/7 Program"
 install -d -m 755 "$APP"
 rm -rf "$APP/new"
 install -d -m 755 "$APP/new"
-( cd "$SRC" && find broker browser_worker clients web -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
+( cd "$SRC" && find broker browser_worker clients web admin -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
 install -m 644 "$SRC/requirements.txt" "$APP/new/requirements.txt"
 
 if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP/requirements.txt"; then
@@ -192,9 +197,9 @@ if [[ $WEB_ACCESS == yes && $(cat "$APP/pocket-id/VERSION" 2>/dev/null) != "$LOG
     rm -rf "$APP/pocket-id"
     mv "$APP/pocket-id.new" "$APP/pocket-id"
 fi
-rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients" "$APP/web"
-mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/web" "$APP/new/requirements.txt" "$APP/"
-chmod 755 "$APP/web/web-access.sh"
+rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients" "$APP/web" "$APP/admin"
+mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/web" "$APP/new/admin" "$APP/new/requirements.txt" "$APP/"
+chmod 755 "$APP/web/web-access.sh" "$APP/admin/update.sh" "$APP/admin/backup.sh" "$APP/clients/connect.sh"
 rm -rf "$APP/new"
 ( cd "$APP" && venv/bin/python -m compileall -q broker browser_worker )
 ok "installed in $APP, with browser $BROWSER_VERSION"
@@ -223,7 +228,7 @@ elif [[ -z $DIGEST || $OLD_MODEL != "$MODEL" || $REPIN == 1 ]]; then
     DIGEST=$NOW
     ok "pinned $MODEL at ${DIGEST:0:12}"
 elif [[ $DIGEST != "$NOW" ]]; then
-    warn "$MODEL has changed. If you updated it yourself, run: sudo $0 --repin-model"
+    warn "$MODEL has changed. If you updated it yourself, run: sudo trust-broker update --repin-model"
 fi
 write_file "$ETC/trust.env" 644 <<EOF
 APPROVE_DOMAIN=$APPROVE_DOMAIN
@@ -542,7 +547,12 @@ write_file /usr/local/bin/trust-broker 755 <<EOF
 # Runs a trust-broker command with the vault key. Installed by setup-trust.sh.
 set -euo pipefail
 [[ \$EUID -eq 0 ]] || { echo "Run this with sudo: sudo trust-broker \$*" >&2; exit 1; }
-[[ \${1:-} != web ]] || { shift; exec $APP/web/web-access.sh "\$@"; }
+case \${1:-} in
+    web) shift; exec $APP/web/web-access.sh "\$@" ;;
+    update) shift; exec $APP/admin/update.sh "\$@" ;;
+    backup|check-backup) exec $APP/admin/backup.sh "\$@" ;;
+    backup-data) shift; set -- backup ;;
+esac
 [[ \${1:-} != serve ]] || { echo "Use: sudo systemctl start trust-broker" >&2; exit 1; }
 args=(--pipe --wait --collect --quiet -p EnvironmentFile=$ETC/trust.env
     -p LoadCredentialEncrypted=master-key:$CRED -p PrivateNetwork=yes -p LimitCORE=0 -p UMask=0077
@@ -679,6 +689,7 @@ if [[ -n $NEW_KEY ]]; then
   Then clear the screen and scrollback:  clear && printf '\\033[3J'
 EOF
 fi
+[[ -n ${TRUST_UPDATING:-} ]] || "$APP/admin/update.sh" remember "$SRC"    # what the next update is compared with
 cat <<EOF
 
 Next:
@@ -686,7 +697,7 @@ Next:
   2. sudoedit $ETC/policy.yaml               then: sudo systemctl restart trust-broker
   3. Enter your values on the approval site
   4. sudo trust-broker client-add claude-code
-  5. $SRC/clients/connect.sh claude-code     as yourself, not with sudo; asks for that token
+  5. ${TRUST_SOURCE:-$SRC}/clients/connect.sh claude-code     as yourself, not with sudo; asks for that token
 Run the sudo commands in your own terminal, not through an agent.
 EOF
 (( WARNINGS == 0 )) || printf '\n%s warning(s) above.\n' "$WARNINGS"

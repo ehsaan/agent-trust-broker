@@ -1,0 +1,58 @@
+"""The approval page itself, in a real browser with a simulated passkey."""
+import pytest
+from conftest import REASON, SSN, settle
+from playwright.async_api import async_playwright
+from test_approvals import DOMAIN, LAST4, site  # noqa: F401
+from test_browser import FOUND
+
+pytestmark = pytest.mark.skipif(not FOUND, reason="no browser installed")
+
+
+async def test_owner_uses_the_page(site, vault, engine):  # noqa: F811
+    async with async_playwright() as play:
+        browser = await play.chromium.launch(executable_path=FOUND, chromium_sandbox=False)
+        page = await browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        async def serve(route):
+            r = route.request
+            got = await site.request(r.method, r.url, content=r.post_data_buffer, headers=await r.all_headers())
+            await route.fulfill(status=got.status_code, body=got.content, headers=dict(got.headers))
+        await page.route("**/*", serve)
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send("WebAuthn.enable")
+        await cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}})
+        page.on("dialog", lambda d: d.accept())
+        page.set_default_timeout(6000)
+
+        async def says(text):
+            await page.wait_for_function("(t) => document.getElementById('message').textContent.includes(t)", arg=text)
+
+        await page.goto(f"https://{DOMAIN}/")
+        await page.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })")
+        await page.fill("#enroll [name=code]", vault.new_enroll_code())
+        await page.fill("#enroll [name=label]", "Phone")
+        await page.click("#enroll button")
+        await says("Passkey added")
+        await page.click("#login")
+        card = page.locator("#items .card", has_text="empty:")
+        await card.get_by_role("button", name="Add value").click()
+        await card.locator("textarea").fill("first value")
+        await card.get_by_role("button", name="Save").click()
+        await says("Saved empty")
+        assert vault.get("empty") == "first value"
+        await page.locator("#items .card", has_text="empty:").get_by_role("button", name="Delete").click()
+        await says("Deleted empty")
+        assert "empty" not in vault.names()
+
+        r = engine.submit("claude", "derive", "ssn", LAST4, REASON)
+        await settle(engine)
+        await page.evaluate("refresh()")
+        await page.get_by_role("button", name="Approve").click()
+        await says("Approved")
+        await settle(engine)
+        assert r.result == {"result": {"answer": SSN[-4:]}} and not errors
+        await browser.close()

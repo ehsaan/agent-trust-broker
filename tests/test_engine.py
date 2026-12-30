@@ -112,3 +112,36 @@ async def test_model_and_log_never_get_values(engine, assessor, tmp_path):
     for value in [*VALUES.values(), "123 45 6789", "123456789"]:
         assert value not in facts and value.encode() not in disk
     assert engine.audit.recent()
+
+
+# Attacks from the threat model
+async def test_remembering_ends_with_the_value_or_token(engine):
+    vault, grant = engine.vault, ("claude", "bank_token", "x")
+    for undo in (lambda: vault.set("bank_token", "new"), lambda: vault.delete("bank_token"), lambda: vault.add_client("claude")):
+        vault.grant(*grant)
+        undo()
+        assert not vault.granted(*grant)
+
+
+async def test_documents_are_never_remembered(engine):
+    for n in (1, 2):
+        t = f"Letter {n}: {{{{address}}}}"
+        r = engine.submit("claude", "fill_document", ["address"], {"template": t}, REASON, {"name": "t", "template": t})
+        await settle(engine)
+        assert r.status == "waiting_for_owner"
+        engine.approve(r.id, r.hash(), True)
+        await settle(engine)
+    first = next(iter(engine.documents))
+    for n in range(12):
+        other = engine_module.Request("other", "fill_document", ["address"], {}, REASON, r.decision)
+        engine._keep(other, "x", b"")
+    assert first in engine.documents and len(engine.documents) == 2 + engine_module.MAX_DOCUMENTS
+
+
+async def test_refusals_cannot_push_out_the_history(engine):
+    engine.audit.write("important")
+    for _ in range(150):
+        with pytest.raises(Denied):
+            engine.submit("limited", "derive", "nope", LAST4, REASON)
+    events = [e["event"] for e in engine.audit.recent()]
+    assert "important" in events and events.count("refused") == engine_module.MAX_REFUSED

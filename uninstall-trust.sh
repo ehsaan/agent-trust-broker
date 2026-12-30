@@ -23,7 +23,7 @@ if [[ -f /etc/apparmor.d/trust-browser ]]; then
 fi
 id user-trust-web >/dev/null 2>&1 && userdel user-trust-web      # it owns no files
 rm -f /etc/systemd/system/trust-broker{.service,-mcp.socket,-approve.socket}{,.bak.*} /usr/local/bin/trust-broker{,.bak.*}
-rm -rf /opt/trust-broker
+rm -rf /opt/trust-broker /var/lib/trust-source
 
 if [[ -f /etc/caddy/Caddyfile ]]; then
     cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)"

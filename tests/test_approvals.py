@@ -72,6 +72,11 @@ async def login(site, phone, status=200):
     return await post(site, "login/finish", {"id": start["id"], "credential": phone.sign(start["options"])}, status)
 
 
+async def change(site, phone, kind, status=200, start=None, **data):
+    begun = await post(site, f"items/{kind}/start", start or data)
+    return await post(site, f"items/{kind}/finish", {**data, "id": begun["id"], "credential": phone.sign(begun["options"])}, status)
+
+
 async def test_full_flow(site, vault, engine):
     phone = Phone()
     await enroll(site, vault, phone)
@@ -111,12 +116,13 @@ async def test_approval_is_for_one_request_only(site, vault, engine):
 
 async def test_needs_sign_in_and_origin(site, vault):
     assert (await site.get("/api/state")).status_code == 401
-    for path in ("approve/start", "approve/finish", "deny", "revoke", "items/set", "items/delete", "push"):
+    for path in ("approve/start", "approve/finish", "deny", "revoke", "items/set/start", "items/set/finish", "items/delete/start",
+                 "items/delete/finish", "push"):
         await post(site, path, {"name": "ssn", "value": "x"}, 401)
     phone = Phone()
     await enroll(site, vault, phone)
     await login(site, phone)
-    r = await site.post("/api/items/set", json={"name": "ssn", "value": "x"}, headers={"Origin": "https://evil.example"})
+    r = await site.post("/api/items/set/start", json={"name": "ssn", "value": "x"}, headers={"Origin": "https://evil.example"})
     assert r.status_code == 403 and vault.get("ssn") == SSN
 
 
@@ -146,13 +152,64 @@ async def test_items(site, vault):
     phone = Phone()
     await enroll(site, vault, phone)
     await login(site, phone)
-    await post(site, "items/set", {"name": "empty", "value": "new-value-1"})
+    await change(site, phone, "set", name="empty", value="new-value-1")
     assert vault.get("empty") == "new-value-1"
-    await post(site, "items/set", {"name": "unknown", "value": "x"}, 400)
-    await post(site, "items/delete", {"name": "empty"})
+    await post(site, "items/set/start", {"name": "unknown", "value": "x"}, 400)
+    await change(site, phone, "delete", name="empty")
     assert "empty" not in vault.names()
     await post(site, "push", {"subscription": {"endpoint": "https://127.0.0.1/x"}}, 400)
     await post(site, "logout", {})
     assert (await site.get("/api/state")).status_code == 401
     page = await site.get("/")
     assert "script-src 'self'" in page.headers["content-security-policy"]
+
+
+# Attacks from the threat model
+async def test_a_session_alone_cannot_change_values(site, vault):
+    phone = Phone()
+    await enroll(site, vault, phone)
+    await login(site, phone)
+    begun = await post(site, "items/set/start", {"name": "ssn", "value": "999-99-9999"})
+    await post(site, "items/set/finish", {"name": "ssn", "value": "999-99-9999", "id": begun["id"], "credential": Phone().sign(begun["options"])}, 403)
+    await change(site, phone, "set", 403, start={"name": "ssn", "value": "one"}, name="ssn", value="two")   # not what was asked
+    await change(site, phone, "set", 403, start={"name": "ssn", "value": "one"}, name="address", value="one")
+    begun = await post(site, "items/delete/start", {"name": "ssn"})
+    await post(site, "items/set/finish", {"name": "ssn", "value": "x", "id": begun["id"], "credential": phone.sign(begun["options"])}, 400)
+    signin = await post(site, "login/start", {})
+    await post(site, "items/set/finish", {"name": "ssn", "value": "x", "id": signin["id"], "credential": phone.sign(signin["options"])}, 400)
+    assert vault.get("ssn") == SSN
+
+
+async def test_strangers_cannot_block_sign_in(site, vault):
+    phone = Phone()
+    await enroll(site, vault, phone)
+    for _ in range(1500):
+        await post(site, "login/start", {})
+    start = await post(site, "login/start", {})
+    finish = {"id": start["id"], "credential": phone.sign(start["options"])}
+    for changed in ("00" + start["id"][2:], start["id"][:-2] + "00", start["id"] + "00", "zz", None, "", 5):
+        if changed != start["id"]:
+            await post(site, "login/finish", {**finish, "id": changed}, 400)
+    await post(site, "login/finish", finish)
+    await post(site, "login/finish", finish, 400)   # works once
+
+
+async def test_sign_in_expires(site, vault, monkeypatch):
+    phone = Phone()
+    await enroll(site, vault, phone)
+    monkeypatch.setattr(approvals, "CHALLENGE_SECONDS", -5)
+    await login(site, phone, 400)
+
+
+async def test_removing_a_passkey_ends_its_session(site, vault, engine):
+    phone = Phone()
+    await enroll(site, vault, phone)
+    await login(site, phone)
+    assert (await site.get("/api/state")).status_code == 200
+    assert engine.audit.recent()[0]["event"] == "signed in" and phone.id.hex()[:12] in engine.audit.recent()[0]["detail"]
+    vault.remove_passkey(phone.id.hex())
+    assert (await site.get("/api/state")).status_code == 401
+
+
+def test_lookalike_letters_are_shown():
+    assert approvals.visible("p\u0430ypal \u041f\u0440\u0438\u0432\u0435\u0442 caf\u00e9") == "p\\u{430}ypal \u041f\u0440\u0438\u0432\u0435\u0442 caf\u00e9"

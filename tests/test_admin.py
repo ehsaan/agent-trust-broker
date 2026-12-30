@@ -1,0 +1,102 @@
+"""The update and backup commands, with systemd and the users left out."""
+import os, subprocess, sys
+from pathlib import Path
+
+import pytest
+from conftest import VALUES
+
+from broker.vault import Vault
+
+ROOT = Path(__file__).parent.parent
+STUB = '#!/bin/bash\nwhile [[ $1 != */python ]]; do shift; done; shift; export PYTHONPATH=$ROOT; exec "$PYTHON" "$@"\n'
+
+
+@pytest.fixture
+def run(tmp_path):
+    t = tmp_path
+    (t / "bin").mkdir()
+    (t / "bin/systemd-run").write_text(STUB)
+    (t / "bin/systemd-run").chmod(0o755)
+
+    def run(name, *args, stdin="", code=0, **env):
+        s = (ROOT / "admin" / name).read_text().replace("[[ $EUID -eq 0 ]]", "true")
+        for old, new in (("KEEP=/var/lib/trust-source", f"KEEP={t}/keep"), ("/run/trust-update.lock", f"{t}/lock"),
+                         ("ETC=/etc/trust-broker", f"ETC={t}"), ("/usr/local/bin/trust-broker backup-data", f"cat {t}/vault.db")):
+            s = s.replace(old, new)
+        (t / name).write_text(s)
+        r = subprocess.run(["bash", t / name, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=30,
+                           env={"PATH": f"{t}/bin:{os.environ['PATH']}", "ROOT": str(ROOT), "PYTHON": sys.executable, **env})
+        assert r.returncode == code, r.stdout + r.stderr
+        return r.stdout + r.stderr
+    return run
+
+
+@pytest.fixture
+def source(tmp_path):
+    d = tmp_path / "src"
+    for f in ("broker", "browser_worker", "clients", "web", "admin"):
+        (d / f).mkdir(parents=True)
+        (d / f / "a.py").write_text("one\n")
+    for f in ("setup-trust.sh", "uninstall-trust.sh", "requirements.txt", "policy.example.yaml", "trust.conf"):
+        (d / f).write_text("one\n")
+    (d / "update-trust.sh").write_text(f'echo "INSTALLING $(cat "$(dirname "$0")/broker/a.py") $TRUST_SOURCE $*" | tee {tmp_path}/ran\n')
+    return d
+
+
+def test_update_shows_changes_and_installs_the_copy(run, source, tmp_path):
+    run("update.sh", "remember", source)
+    assert "same as the installed" in run("update.sh") and not (tmp_path / "ran").exists()
+    (source / "broker/a.py").write_text("two\u202e\x1b[2K\n")
+    out = run("update.sh", stdin="no\n", code=1)
+    assert "-one" in out and "+two\\u{202e}\\u{1b}[2K" in out and "    broker/a.py" in out and not (tmp_path / "ran").exists()
+    # What is installed is what was shown, even if an agent changes the folder in between.
+    s = (tmp_path / "update.sh").read_text().replace("read -rp", f"echo three > {source}/broker/a.py; read -rp")
+    (tmp_path / "swap.sh").write_text(s)
+    subprocess.run(["bash", tmp_path / "swap.sh", "--repin-model"], input="yes\n", text=True, check=True, capture_output=True)
+    assert (tmp_path / "ran").read_text().startswith("INSTALLING two") and (tmp_path / "ran").read_text().endswith(f"{source} --repin-model\n")
+
+
+def test_update_is_remembered(run, source, tmp_path):
+    """The real last step, in which the installer hands over the copy. Reading that copy as the user must not be needed."""
+    run("update.sh", "remember", source)
+    (source / "broker/a.py").write_text("two\n")
+    (source / "update-trust.sh").write_text(f'bash {tmp_path}/update.sh remember "$(cd "$(dirname "$0")" && pwd)"\n')
+    (tmp_path / "bin/runuser").write_text('#!/bin/bash\n[[ $* != *keep/new* ]] || exit 1\nshift 3; exec "$@"\n')
+    (tmp_path / "bin/runuser").chmod(0o755)
+    run("update.sh", stdin="yes\n", SUDO_USER="someone")
+    assert "same as the installed" in run("update.sh", SUDO_USER="someone")
+    assert (tmp_path / "keep/folder").read_text() == f"{source}\n"
+
+
+def test_update_refuses_links(run, source):
+    (source / "broker/link").symlink_to("/etc/passwd")
+    assert "links" in run("update.sh", "--from", source, stdin="yes\n", code=1)
+
+
+def test_backup(run, tmp_path):
+    key = os.urandom(32)
+    v = Vault(tmp_path / "vault.db", key)
+    for name, value in VALUES.items():
+        v.set(name, value)
+    (tmp_path / "policy.yaml").write_text("items: {}\n")
+    out = tmp_path / "copy"
+    run("backup.sh", "backup", out)
+    assert out.stat().st_mode & 0o777 == 0o600 and Path(f"{out}.policy.yaml").exists()
+    assert "exists" in run("backup.sh", "backup", out, code=1)
+    said = run("backup.sh", "check-backup", out, stdin=f"{key.hex().upper()}\n")
+    assert "holds 4 values" in said and not any(x in said for x in VALUES.values())
+    assert "does not open" in run("backup.sh", "check-backup", out, stdin="0" * 64 + "\n", code=1)
+    (tmp_path / "bad").write_bytes(b"nothing")
+    assert "not a vault backup" in run("backup.sh", "check-backup", tmp_path / "bad", stdin=key.hex() + "\n", code=1)
+
+
+def test_backup_data(tmp_path):
+    key = os.urandom(32)
+    Vault(tmp_path / "vault.db", key).set("ssn", VALUES["ssn"])
+    (tmp_path / "key").write_text(key.hex())
+    (tmp_path / "policy.yaml").write_text("items: {}\n")
+    r = subprocess.run([sys.executable, "-m", "broker", "backup"], cwd=ROOT, capture_output=True, check=True, env={
+        "APPROVE_DOMAIN": "a.example", "TRUST_STATE_DIR": str(tmp_path), "TRUST_POLICY": str(tmp_path / "policy.yaml"),
+        "TRUST_KEY_FILE": str(tmp_path / "key")})
+    from broker.vault import check_copy
+    assert check_copy(r.stdout, key) == (["ssn"], [])
