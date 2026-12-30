@@ -1,0 +1,16 @@
+\usepackage[default]{sourcesanspro}
+\usepackage{fontawesome5}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,shapes.geometric}
+\definecolor{ink}{HTML}{1B2A41}\definecolor{muted}{HTML}{5C6B80}\definecolor{line}{HTML}{C9D2DE}
+\definecolor{brand}{HTML}{1F5FA8}\definecolor{brandbg}{HTML}{E8F0FA}
+\definecolor{ok}{HTML}{1E7F5C}\definecolor{okbg}{HTML}{E5F4EE}
+\definecolor{warn}{HTML}{A86200}\definecolor{warnbg}{HTML}{FDF1DC}
+\definecolor{bad}{HTML}{B3322B}\definecolor{badbg}{HTML}{FBE9E7}
+\tikzset{
+  every picture/.style={font=\small,text=ink,>={Stealth[length=2.4mm]}},
+  box/.style={draw=#1,fill=#1bg,line width=.8pt,rounded corners=3pt,align=center,inner sep=6pt,minimum height=11mm},
+  flow/.style={->,draw=muted,line width=1pt},
+  note/.style={font=\footnotesize,text=muted,align=center},
+  zone/.style={draw=line,line width=.9pt,rounded corners=6pt,fill=#1,inner sep=9pt},
+  num/.style={circle,fill=brand,text=white,font=\bfseries\footnotesize,inner sep=1.6pt,minimum size=5mm}}

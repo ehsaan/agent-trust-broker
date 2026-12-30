@@ -1,0 +1,130 @@
+# Proposed items, to copy from into /etc/trust-broker/policy.yaml. Take only what you will use.
+# Values never go in this file: enter them on the approval site.
+# Then: sudo trust-broker check-policy && sudo systemctl restart trust-broker
+
+items:
+  # --- Identity ---
+  ssn:
+    description: Social security number
+    tier: high
+    derive: {last4: {}}
+    documents: true
+  birth_date:
+    description: Date of birth, stored as 1990-12-31
+    tier: high
+    derive:
+      age_over: {tier: low, values: [18, 21, 65]}
+    documents: true
+  passport_number:
+    description: Passport number
+    tier: high
+    derive: {last4: {}}
+    documents: true
+  drivers_license:
+    description: Driver's license number
+    tier: high
+    derive: {last4: {}}
+    documents: true
+
+  # --- Contact. Separate parts, because a form usually has a field for each ---
+  full_name:
+    description: Full legal name
+    tier: medium
+    documents: true
+  phone:
+    description: Mobile phone number
+    tier: medium
+    derive: {last4: {}}
+    documents: true
+  home_address:
+    description: Full home address, with the country on the last line
+    tier: medium
+    derive:
+      country: {tier: low}
+      in_eu: {tier: low}
+    documents: true
+  address_street:
+    description: Street and house number
+    tier: medium
+    documents: true
+  address_city:
+    description: City and state
+    tier: medium
+    documents: true
+  address_postcode:
+    description: Postal code
+    tier: medium
+    documents: true
+
+  # --- Money ---
+  bank_account:
+    description: Bank account number
+    tier: high
+    derive: {last4: {tier: medium}}
+    documents: true
+  iban:
+    description: IBAN
+    tier: high
+    derive:
+      last4: {tier: medium}
+      country: {tier: low}
+    documents: true
+  tax_id:
+    description: Tax or employer ID
+    tier: high
+    derive: {last4: {}}
+    documents: true
+
+  # --- Health, insurance and car ---
+  health_insurance_id:
+    description: Health insurance member number
+    tier: high
+    derive: {last4: {}}
+    documents: true
+  car_insurance_policy:
+    description: Car insurance policy number
+    tier: medium
+    derive: {last4: {}}
+    documents: true
+  vin:
+    description: Vehicle identification number
+    tier: medium
+    derive: {last4: {tier: low}}
+    documents: true
+
+  # --- API tokens. Create them with the fewest rights the service offers ---
+  github_token:
+    description: GitHub token, read-only, for issues and pull requests
+    tier: medium
+    api:
+      - {host: api.github.com, methods: [GET], path: /repos/*/*/issues, header: Authorization, format: "Bearer {value}"}
+      - {host: api.github.com, methods: [GET], path: /repos/*/*/pulls, header: Authorization, format: "Bearer {value}"}
+  slack_token:
+    description: Slack bot token, to post messages
+    tier: medium
+    api:
+      - {host: slack.com, methods: [POST], path: /api/chat.postMessage, header: Authorization, format: "Bearer {value}"}
+  cloudflare_token:
+    description: Cloudflare token, to read DNS records
+    tier: medium
+    api:
+      - {host: api.cloudflare.com, methods: [GET], path: /client/v4/zones/*/dns_records, header: Authorization, format: "Bearer {value}"}
+  ynab_token:
+    description: YNAB token, to read budget categories
+    tier: high
+    api:
+      - {host: api.ynab.com, methods: [GET], path: /v1/budgets/*/categories, header: Authorization, format: "Bearer {value}"}
+  pushover_token:
+    description: Pushover app token, to send yourself a notification
+    tier: medium
+    api:
+      - {host: api.pushover.net, methods: [POST], path: /1/messages.json, json_field: token, returns: status}
+
+clients:
+  claude-code:
+    items: ["*"]
+    actions: [derive, api_call, fill_form, fill_document]
+  claude-web:
+    web: true                           # always asks you, whatever the tier
+    items: [full_name, phone, home_address, address_street, address_city, address_postcode, birth_date, github_token]
+    actions: [derive, fill_document, api_call]

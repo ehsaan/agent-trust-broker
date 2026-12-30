@@ -1,0 +1,159 @@
+\documentclass[10.5pt,a4paper]{scrartcl}
+\usepackage[margin=20mm,top=18mm,bottom=20mm]{geometry}
+\usepackage[T1]{fontenc}
+\input{style}
+\usepackage{microtype,booktabs,tabularx,enumitem,listings,adjustbox,scrlayer-scrpage}
+\usepackage[most]{tcolorbox}
+\usepackage[hidelinks,pdftitle={Trust broker: overview}]{hyperref}
+\color{ink}\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}
+\setkomafont{section}{\Large\bfseries\color{brand}}\setkomafont{disposition}{\bfseries\color{brand}}
+\setkomafont{subsection}{\large\bfseries\color{ink}}
+\setcounter{secnumdepth}{0}\setlist{leftmargin=5mm,itemsep=2pt,topsep=2pt}
+\clearpairofpagestyles\cfoot*{\color{muted}\footnotesize Trust broker overview\quad\pagemark}
+\newcommand{\fig}[1]{\begin{center}\adjustbox{max width=\linewidth}{\input{figures/#1}}\end{center}}
+\newcommand{\chip}[2]{\tcbox[on line,colback=#1bg,colframe=#1bg,coltext=#1,boxsep=0pt,left=4pt,right=4pt,top=1.5pt,bottom=1.5pt,arc=3pt]{\footnotesize\bfseries #2}}
+\newcommand{\low}{\chip{ok}{low}}\newcommand{\med}{\chip{warn}{medium}}\newcommand{\high}{\chip{bad}{high}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+% icon, title, prompt, what happens, what the agent gets
+\newtcolorbox{case}[2]{enhanced,colback=white,coltext=ink,colframe=line,boxrule=.8pt,arc=4pt,left=7pt,right=7pt,top=5pt,bottom=6pt,
+  fonttitle=\bfseries,coltitle=ink,colbacktitle=brandbg,title={\textcolor{brand}{\faIcon{#1}}~~#2},equal height group=cases}
+\newcommand{\ask}[1]{\textit{``#1''}\par\smallskip}
+\newcommand{\result}[1]{\smallskip\textcolor{ok}{\faIcon{arrow-right}}~\textbf{Agent gets:} #1}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces,breaklines,commentstyle=\color{muted},morecomment=[l]{\#},
+  backgroundcolor=\color{black!3},frame=single,framerule=0pt,framesep=5pt}
+\begin{document}
+\begin{tcolorbox}[colback=ink,colframe=ink,arc=5pt,left=12pt,right=12pt,top=12pt,bottom=12pt,coltext=white]
+{\Huge\bfseries \faIcon{shield-alt}~~Trust broker}\\[6pt]
+{\large AI agents can use your private data without seeing it.}
+\end{tcolorbox}
+
+Agents such as Claude sometimes need your SSN, address, bank details or an API token. Normally you would paste the value into
+the chat, and it would end up with a cloud provider. The trust broker keeps the value on your own server. The agent asks
+for an \emph{action}, you approve it on your phone, and the agent gets only the result. No tool returns the full value.
+
+\section{How a request works}
+\fig{flow}
+
+\section{What it can do}
+\fig{visibility}
+A question returns a small, fixed part of a value, and that answer does reach the agent. The other three keep the value out
+of the chat, but the document, website or service itself receives the real value.
+
+\section{Who decides}
+\fig{decision}
+\begin{tabularx}{\linewidth}{@{}lLL@{}}
+\toprule \textbf{Tier} & \textbf{When it asks you} & \textbf{Use it for}\\\midrule
+\low & Only if the local model has doubts & Country, ``over 18?''\\[2pt]
+\med & Until you tick ``Remember'' for that agent and destination & Address, phone, limited API tokens\\[2pt]
+\high & Every time & SSN, passport, bank account\\\bottomrule
+\end{tabularx}
+
+Claude on the web and in the app asks you every time, whatever the tier.
+
+\section{How it is built}
+\fig{architecture}
+\begin{itemize}
+\item \textbf{Separate system users.} The vault belongs to a user that your own account and your agents cannot read from.
+\item \textbf{Encrypted storage.} Each value uses AES-256-GCM. A recovery key, kept offline, opens a backup on another machine.
+\item \textbf{Off switch.} \code{sudo trust-broker web off}, or a button on the approval site, closes all web access.
+\end{itemize}
+
+\section{Sample use cases}
+The items must be in your policy and stored on the approval site. The web form also needs a \code{forms} rule for that website; \code{policy.example.yaml} shows one.\par\medskip
+\begin{tcbraster}[raster columns=2,raster column skip=8pt,raster row skip=8pt]
+\begin{case}{phone}{Support call}\ask{Get the last 4 digits of my SSN for a support call.}You approve on your phone.\par\result{``6789''}\end{case}
+\begin{case}{file-pdf}{PDF form in a web chat}\ask{Fill in the attached form with my name and address. The year is 2026.}You see which item goes in which field, approve, and download the result.\par\result{``completed''}\end{case}
+\begin{case}{birthday-cake}{Age check}\ask{Am I old enough for this offer? It is 21 and over.}The broker compares the stored date of birth.\par\result{yes or no}\end{case}
+\begin{case}{shipping-fast}{Country rules}\ask{Do EU consumer rights apply to me? Check with the trust broker.}The address itself is not shown.\par\result{yes or no}\end{case}
+\begin{case}{envelope-open-text}{Letter with bank details}\ask{Write to my landlord asking for my deposit back, with my IBAN filled in by the trust broker.}The agent writes the letter with a placeholder. You download the finished text.\par\result{``completed''}\end{case}
+\begin{case}{code-branch}{Work with GitHub}\ask{Use the trust broker to list the 10 newest open issues in OWNER/REPO and summarize them.}The broker adds the token to the request.\par\result{the issues}\end{case}
+\begin{case}{window-maximize}{Web form}\ask{Fill in the application at www.example.com/apply with my details.}The agent completes the rest. You approve the whole form before it is submitted.\par\result{the next page, masked}\end{case}
+\begin{case}{bell}{Notify me}\ask{Run the tests, then send me a Pushover message with the outcome.}Choose ``Remember'' once, and Claude Code can do this by itself.\par\result{the status code}\end{case}
+\end{tcbraster}
+
+\section{Proposed secrets: personal data}
+``Questions'' are the ones the broker can answer today. All of these can also go in PDF forms and text documents.
+
+\renewcommand{\arraystretch}{1.22}
+\begin{tabularx}{\linewidth}{@{}llLl@{}}
+\toprule \textbf{Item} & \textbf{Tier} & \textbf{Questions, and tier if different} & \textbf{Example answer}\\\midrule
+\code{ssn} & \high & Last 4 & 6789\\
+\code{birth\_date} & \high & Over 18, 21 or 65? \low & yes\\
+\code{passport\_number}, \code{drivers\_license} & \high & Last 4 & 4821\\\midrule
+\code{full\_name} & \med & None & \\
+\code{phone} & \med & Last 4 & 0142\\
+\code{home\_address} & \med & Country \low, in the EU? \low & Netherlands, yes\\
+\code{address\_street}, \code{\_city}, \code{\_postcode} & \med & None & \\\midrule
+\code{bank\_account} & \high & Last 4 \med & 3300\\
+\code{iban} & \high & Last 4 \med, country \low & 4300, NL\\
+\code{tax\_id} & \high & Last 4 & 5512\\\midrule
+\code{health\_insurance\_id} & \high & Last 4 & 7730\\
+\code{car\_insurance\_policy} & \med & Last 4 & 0093\\
+\code{vin} & \med & Last 4 \low & 1186\\\bottomrule
+\end{tabularx}
+
+\begin{itemize}
+\item \textbf{Store the address in parts too.} An item always fills a whole field, and most forms have separate fields for street, city and postal code.
+\item \textbf{``Last 4'' needs at least 8 letters or digits,} so a short number has no question.
+\end{itemize}
+
+\section{Proposed secrets: API tokens}
+\begin{tabularx}{\linewidth}{@{}llLL@{}}
+\toprule \textbf{Item} & \textbf{Tier} & \textbf{What the agent can do} & \textbf{Ask, for example}\\\midrule
+\code{github\_token} & \med & Read issues and pull requests & ``Which pull requests are waiting?''\\
+\code{slack\_token} & \med & Post a message & ``Post this summary in the team channel''\\
+\code{cloudflare\_token} & \med & Read DNS records & ``Is the DNS record for my site right?''\\
+\code{ynab\_token} & \high & Read budget categories & ``How much is left for groceries?''\\
+\code{pushover\_token} & \med & Notify you & ``Tell me when the build is done''\\\bottomrule
+\end{tabularx}
+
+The agent sees the response, so a budget token shows it your budget. Give each token the fewest rights the service offers, and check
+the address in the service's own documentation: these five have not been tried with the broker yet.
+
+\section{Not suitable, or not yet}
+\begin{tabularx}{\linewidth}{@{}LL@{}}
+\toprule \textbf{Does not work} & \textbf{Because}\\\midrule
+Keys in the web address, OAuth logins, signed requests (AWS) & The broker only adds a fixed value to a header or JSON field\\
+APIs that need another special header, such as Notion's version header & The broker sends no extra headers\\
+Services in your home network & Only public HTTPS addresses are allowed\\
+SSH keys, database passwords, \code{.env} files & A program would need the value itself\\
+Card security codes, your main email or password manager password & Possible, but the damage would be too great\\\bottomrule
+\end{tabularx}
+
+\textbf{Useful questions that could be built next:} city or state of an address, ``does my passport expire within 6 months?'', and
+the first name only.
+
+\clearpage
+\section{Add your first secret}
+\begin{enumerate}
+\item \raggedright Copy the items you want from \code{docs/overview/starter-policy.yaml} into \code{/etc/trust-broker/policy.yaml}, and add them to the \code{items} of each agent that may use them. Skip this for agents with \code{["*"]}.
+\item Run \code{sudo trust-broker check-policy \&\& sudo systemctl restart trust-broker}.
+\item On the approval site, enter each value under \textbf{Private items}. Never type a value in a chat.
+\item Ask your agent: ``What can you do with the trust broker?''
+\end{enumerate}
+
+\begin{lstlisting}
+items:
+  home_address:
+    description: Full home address, with the country on the last line
+    tier: medium
+    derive:
+      country: {tier: low}      # may be asked without your approval
+    documents: true             # may be put in a document you download
+
+clients:
+  claude-web:
+    web: true                   # Claude on the web; always asks you
+    items: [home_address]
+    actions: [derive, fill_document]
+\end{lstlisting}
+
+\section{What it does not protect against}
+\begin{itemize}
+\item \textbf{Root access.} Anyone with root on the server can read the vault. Never give an agent your sudo password.
+\item \textbf{Copies elsewhere.} Old PDFs and chats may still hold your data. \code{sudo trust-broker scan FOLDER} finds some.
+\item \textbf{The destination.} An approved website or service receives the real value.
+\item \textbf{A policy that is too wide.} Every answer reveals a little, so allow only what you need.
+\end{itemize}
+\end{document}

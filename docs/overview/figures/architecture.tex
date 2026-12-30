@@ -1,0 +1,23 @@
+\begin{tikzpicture}
+\node[box=brand,minimum width=36mm] (cc) at (0,3.3) {\faIcon{terminal}~\textbf{Claude Code, Gemini CLI}\\\footnotesize on this machine};
+\node[box=brand,minimum width=36mm] (lan) at (0,1.65) {\faIcon{laptop}~\textbf{Your other machines}\\\footnotesize in your network};
+\node[box=warn,minimum width=36mm] (web) at (0,0) {\faIcon{cloud}~\textbf{Claude web and app}\\\footnotesize off by default};
+\node[box=warn,minimum width=36mm] (ph) at (0,-1.65) {\faIcon{mobile-alt}~\textbf{Your phone}\\\footnotesize approval site};
+\node[box=brand,minimum width=22mm,minimum height=43mm] (caddy) at (4.9,0) {\Large\textcolor{brand}{\faIcon{door-open}}\\[3pt]\textbf{Caddy}\\\footnotesize HTTPS,\\[-2pt]\footnotesize who may\\[-2pt]\footnotesize connect};
+\node[box=brand,minimum width=22mm] (pid) at (4.9,-3.4) {\faIcon{id-badge}~\textbf{Pocket ID}\\\footnotesize web login};
+\node[box=ok,minimum width=33mm,minimum height=22mm] (br) at (9.2,1.5) {\Large\textcolor{ok}{\faIcon{shield-alt}}\\[3pt]\textbf{Trust broker}\\\footnotesize rules, approvals, history};
+\node[box=ok,minimum width=33mm] (va) at (9.2,-1.2) {\faIcon{lock}~\textbf{Encrypted vault}\\\footnotesize key sealed to the TPM chip};
+\node[box=brand,minimum width=33mm] (mo) at (9.2,-3.4) {\faIcon{microchip}~\textbf{Local model}\\\footnotesize never sees a value};
+\node[box=brand,minimum width=31mm] (wo) at (13.6,1.5) {\faIcon{window-maximize}~\textbf{Browser and PDF}\\\footnotesize separate system user};
+\node[box=warn,minimum width=31mm] (api) at (17.9,1.5) {\faIcon{globe}~\textbf{Allowed sites, APIs}\\\footnotesize listed in your policy};
+\begin{scope}[on background layer]
+\node[zone=black!2,fit=(caddy)(pid)(br)(va)(mo)(wo)] (z) {};
+\end{scope}
+\node[note,anchor=south east] at ($(z.south east)+(-.15,.1)$) {\faIcon{server}~The broker's services};
+\draw[flow] (cc.east) -- node[note,above]{with its own token} (cc.east-|br.north) -- (br.north);
+\draw[flow] (lan.east)--(lan.east-|caddy.west); \draw[flow] (web.east)--(caddy.west);
+\draw[flow] (ph.east)--(ph.east-|caddy.west);
+\draw[flow] (caddy.east|-br.west)--(br.west); \draw[flow] (caddy)--(pid);
+\draw[flow,<->] (br)--(va); \draw[flow] (br.south west)++(.35,0) -- ++(0,-.3) -| ($(va.west)+(-.3,0)$) |- (mo.west);
+\draw[flow] (br)--(wo); \draw[flow] (wo)--(api); \draw[flow] (br.south east) ++(0,.35) -| (api.south);
+\end{tikzpicture}

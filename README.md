@@ -4,7 +4,8 @@ Lets AI agents use your private data (SSN, bank details, address, API tokens) wi
 An agent asks for an action. Fixed rules check it, a local model reviews it, you approve risky
 requests with a passkey on your phone, and the agent gets only the result.
 
-The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **All four phases are built:**
+New here? Start with the [overview](docs/OVERVIEW.md) ([PDF](docs/overview/overview.pdf)): diagrams, use cases and secrets to add.
+The design is in [docs/PLAN.md](docs/PLAN.md). **All four phases are built:**
 
 - `derive`: fixed questions, such as "last 4 digits"
 - `api_call`: HTTPS requests in which the broker adds a token

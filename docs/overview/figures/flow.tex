@@ -1,0 +1,12 @@
+\begin{tikzpicture}
+\foreach \i/\c/\ic/\t/\d in {
+ 0/brand/robot/Agent asks/{``Last 4 digits\\of the SSN, for\\a support call''},
+ 1/brand/list-ul/Rules check/{Not in your\\policy? Refused},
+ 2/brand/microchip/Local model/{Can refuse or\\escalate, never\\skip approval},
+ 3/warn/fingerprint/You approve/{With a passkey\\on your phone},
+ 4/ok/cogs/Broker acts/{Uses the value\\itself},
+ 5/ok/check/Agent gets/{Only the result:\\``6789''}}{
+ \node[box=\c,minimum width=23mm,minimum height=17mm] (s\i) at (\i*2.85,0) {{\Large\textcolor{\c}{\faIcon{\ic}}}\\[3pt]\textbf{\t}};
+ \node[note,anchor=north] at ($(s\i.south)+(0,-.12)$) {\d};}
+\foreach \i/\j in {0/1,1/2,2/3,3/4,4/5} \draw[flow] (s\i)--(s\j);
+\end{tikzpicture}

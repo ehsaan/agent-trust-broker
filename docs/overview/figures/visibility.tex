@@ -1,0 +1,12 @@
+\begin{tikzpicture}
+\foreach \y/\ic/\t/\s/\k in {
+ 0/question-circle/Question/{The answer: ``over 18: yes''}/{The date of birth},
+ -1.15/file-pdf/Document/{``Completed''}/{The filled form; you download it},
+ -2.3/window-maximize/Web form/{The page, with values masked}/{What was typed in the field},
+ -3.45/key/API request/{The service's response}/{The token}}{
+ \node[box=brand,minimum width=34mm,minimum height=9mm] at (0,\y) {\faIcon{\ic}~\textbf{\t}};
+ \node[box=ok,minimum width=58mm,minimum height=9mm] at (5.1,\y) {\s};
+ \node[box=bad,minimum width=58mm,minimum height=9mm] at (11.3,\y) {\k};}
+\node[note] at (5.1,.85) {\textcolor{ok}{\faIcon{eye}}~\textbf{The agent sees}};
+\node[note] at (11.3,.85) {\textcolor{bad}{\faIcon{eye-slash}}~\textbf{It never sees}};
+\end{tikzpicture}

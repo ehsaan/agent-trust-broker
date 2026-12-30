@@ -1,0 +1,15 @@
+\begin{tikzpicture}[q/.style={box=brand,minimum width=43mm}]
+\node[q] (a) at (0,0) {\textbf{1. Is it in your policy?}\\\footnotesize agent, item, action, destination};
+\node[q] (b) at (6,0) {\textbf{2. What does the model say?}\\\footnotesize allow, escalate or refuse};
+\node[q] (c) at (12,0) {\textbf{3. Which tier is it?}\\\footnotesize always asks for web chats};
+\node[box=bad,minimum width=43mm] (no) at (0,-2.5) {\faIcon{times-circle}~\textbf{Refused}\\\footnotesize the agent must stop};
+\node[box=warn,minimum width=43mm] (ask) at (6,-2.5) {\faIcon{fingerprint}~\textbf{Your phone}\\\footnotesize this exact request, 10 minutes};
+\node[box=ok,minimum width=43mm] (go) at (12,-2.5) {\faIcon{check-circle}~\textbf{Done}\\\footnotesize and written to the history};
+\draw[flow] (a)--node[note,above]{yes}(b); \draw[flow] (b)--node[note,above]{allow}(c);
+\draw[flow] (a)--node[note,left]{no}(no);
+\draw[flow] ($(b.south)+(-1.2,0)$)--node[note,above left,pos=.35]{refuse}(no.north east);
+\draw[flow] (b)--node[note,right]{escalate,\\or no answer}(ask);
+\draw[flow] ($(c.south)+(-1.2,0)$)--node[note,below right,pos=.55,inner sep=1pt]{medium, high}(ask.north east);
+\draw[flow] ($(c.south)+(.9,0)$)--node[note,right]{low, or medium\\you remembered}($(go.north)+(.9,0)$);
+\draw[flow] (ask)--node[note,below]{approve}(go); \draw[flow] (ask)--node[note,below]{deny}(no);
+\end{tikzpicture}
