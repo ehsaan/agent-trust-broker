@@ -246,11 +246,12 @@ def test_agents_setup_keeps_the_original_if_the_copy_differs(agents):
 def menu(tmp_path):
     t = tmp_path
     (t / "bin").mkdir()
-    for name in ("sudo", "sudoedit", "agents", "systemctl"):
+    for name in ("sudo", "sudoedit", "agents", "systemctl", "publish"):
         (t / "bin" / name).write_text(f'#!/bin/bash\necho "{name} $*" >> {t}/ran\n[[ "{name} $*" != "$FAIL"* || -z $FAIL ]]\n')
         (t / "bin" / name).chmod(0o755)
     s = (ROOT / "admin/menu.sh").read_text()
-    for old, new in (("export PATH=", f"export PATH={t}/bin:"), ("AGENTS=/usr/local/bin/", f"AGENTS={t}/bin/"), ("[[ $(id -un) != agents ]]", "true")):
+    for old, new in (("export PATH=", f"export PATH={t}/bin:"), ("AGENTS=/usr/local/bin/", f"AGENTS={t}/bin/"),
+                     ("PUBLISH=/opt/trust-broker/admin/publish.sh", f"PUBLISH={t}/bin/publish"), ("[[ $(id -un) != agents ]]", "true")):
         assert old in s
         s = s.replace(old, new)
     (t / "menu").write_text(s)
@@ -332,3 +333,64 @@ def test_menu_ends_with_an_agent_session(menu, tmp_path):
             assert go(fail=command, code=1)[0] == [command]           # also when it ends with an error
     (tmp_path / "bin/agents").unlink()
     assert "no user of their own" in menu("claude", code=1)[1]
+
+
+@pytest.fixture
+def publish(tmp_path):
+    """The publish script with real Git repositories. The 'cleaning' replaces the word secret."""
+    t = tmp_path
+    env = {"HOME": str(t), "PATH": "/usr/bin:/bin", **{f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in
+           (("NAME", "Me"), ("EMAIL", "me@example.com"), ("DATE", "2026-01-01T00:00:00Z"))}}
+
+    def sh(script, keys="", code=0):
+        r = subprocess.run(["bash", "-c", script], input=keys, capture_output=True, text=True, timeout=20, env=env, cwd=t)
+        assert r.returncode == code, r.stdout + r.stderr
+        return r.stdout + r.stderr
+    (t / "agents").write_text(f'#!/bin/bash\ncd {t}/dev && exec "$@"\n')
+    (t / "clean").write_text(f"""#!/bin/bash
+set -e
+git clone -q --no-local -b main {t}/dev "$1"; cd "$1"
+FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --tree-filter 'sed -i s/secret/removed/ a' main >/dev/null 2>&1
+git bundle create -q "$1.bundle" main
+""")
+    sh("chmod +x agents clean; git init -q -b main dev; cd dev; echo one secret > a; git add a; git commit -qm First; cd ..; "
+       "./clean $PWD/first; git clone -q --bare first public; git clone -q public mine; mkdir bin")
+    s = (ROOT / "admin/publish.sh").read_text()
+    assert "AGENTS=/usr/local/bin/agents" in s
+    (t / "publish").write_text(s.replace("AGENTS=/usr/local/bin/agents", f"AGENTS={t}/agents"))
+    return t, sh
+
+
+def test_publish(publish):
+    t, sh = publish
+    paths = f"{t}/clean\n{t}/mine\n"
+    assert "full paths" in sh("bash publish", "clean\nmine\n", 1) and "not a Git clone" in sh("bash publish", f"{t}/clean\n{t}/dev/x\n", 1)
+    assert "Nothing to publish" in sh("bash publish", paths)
+    before = sh("git -C public rev-parse main")
+    sh("cd dev; echo two secret >> a; git commit -qam Second; echo 'three \u202e' >> a; git commit -qam Third; echo x > new")
+    for keys in ("", "no\n", "y\n"):
+        out = sh("bash publish", keys, 1)
+        assert "Nothing was published" in out and sh("git -C public rev-parse main") == before
+    assert "uncommitted" in out and "+two removed" in out and "\\u{202e}" in out and out.index("Second") < out.index("Third")
+    assert "Published." in sh("bash publish", "yes\n")
+    assert sh("git -C public log --format=%s main").split() == ["Third", "Second", "First"]
+    assert sh("git -C mine rev-parse HEAD") == sh("git -C public rev-parse main") and "secret" not in sh("git -C public log -p main")
+    assert "Nothing to publish" in sh("bash publish")
+
+
+def test_publish_stops_when_something_is_wrong(publish):
+    t, sh = publish
+    sh(f"mkdir .config; printf '%s\\t%s\\n' {t}/clean {t}/mine > .config/trust-publish")
+    before = sh("git -C public rev-parse main")
+    sh("cd dev; echo other > a; git commit -q --amend -am Rewritten")
+    assert "does not continue" in sh("bash publish", "yes\n", 1)
+    sh("echo 'echo Personal details are left; exit 1' > clean")
+    assert "Personal details are left" in sh("bash publish", "yes\n", 1)
+    sh("echo broken > .config/trust-publish")
+    assert "is wrong" in sh("bash publish", "yes\n", 1)
+    assert sh("git -C public rev-parse main") == before
+
+
+def test_menu_publishes(menu):
+    assert menu("publish")[0] == menu(keys="publish\nq\n")[0] == ["publish "]
+    assert "did not finish" in menu(keys="publish\n", fail="publish")[1]

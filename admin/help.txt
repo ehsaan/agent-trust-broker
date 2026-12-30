@@ -36,5 +36,6 @@ As yourself, without sudo
   agents claude            start Claude Code as the agents' user (also: gemini, git ..., bash)
   agents release           copy the finished changes on 'main' to the release folder
   trust-menu deploy        release and update in one step
+  trust-menu publish       publish 'main' on GitHub without your personal details, after showing it
 
 Values are entered and requests approved on the approval site, not here.

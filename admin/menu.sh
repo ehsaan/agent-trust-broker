@@ -12,6 +12,7 @@ BROKER=/usr/local/bin/trust-broker
 AGENTS=/usr/local/bin/agents
 POLICY=/etc/trust-broker/policy.yaml
 BACKUPS=$HOME/trust-backups
+PUBLISH=/opt/trust-broker/admin/publish.sh
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -ne 0 ]] || die "Run this as yourself, without sudo. It asks for your password when needed."
@@ -73,11 +74,13 @@ check() {
     run sudo "$BROKER" check-backup "$file"
 }
 log() { run sudo journalctl -u trust-broker -u trust-worker -u trust-login -n 60 --no-pager; }
+publish() { run bash "$PUBLISH"; }
 
-NAMES=(deploy claude resume status log policy web passkey backup check)
+NAMES=(deploy claude resume status log policy web passkey backup check publish)
 TEXTS=("Install finished changes, after showing them" "Start Claude Code as the agents' user, and close the menu" "The same, with an earlier conversation"
        "Status: agents, passkeys, values, services" "Show the log" "Edit the policy: what agents may do"
-       "Turn web access on or off" "Add a passkey: get a one-time code" "Make a backup" "Check the newest backup")
+       "Turn web access on or off" "Add a passkey: get a one-time code" "Make a backup" "Check the newest backup"
+       "Publish finished changes on GitHub, without your personal details")
 
 if (( $# )); then
     for name in "${NAMES[@]}"; do [[ $name != "$1" || $# -ne 1 ]] || { "$name"; exit; }; done

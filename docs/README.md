@@ -21,6 +21,7 @@ trust-menu deploy     # or do one thing directly
 | `policy` | Edits what agents may do, checks it, and offers to restart the broker |
 | `web` | Turns web access on or off |
 | `passkey` | Gives a one-time code for adding a passkey |
+| `publish` | Publishes finished changes on GitHub, after removing your personal details and showing every commit |
 | `backup`, `check` | Makes a backup in `~/trust-backups`, or checks the newest one |
 
 **Do not type your password in a window where an agent has run.** The agent controls that window while it runs, and could
@@ -41,6 +42,17 @@ If the new version does not start, the previous one is put back. Installing rest
 forms and filled documents are dropped, and you are signed out of the approval site.
 
 The same without the menu: `agents release && sudo trust-broker update`
+
+### Publish changes on GitHub
+
+Run `trust-menu publish`. It makes a cleaned copy of `main`, shows every commit that is not public yet, and pushes them when you
+type `yes`. It never force-pushes, and agents do not get your GitHub login.
+
+The first time, it asks for two paths and saves them in `~/.config/trust-publish`:
+
+- **Your cleaning script.** It is called with the name of a new folder, and writes the cleaned `main` to `FOLDER.bundle`. It must
+  give the same commits for the same input. Keep it outside this repository, because it names what it removes.
+- **Your clone of the public repository,** which must already have a `main` branch.
 
 ### Change a setting
 
