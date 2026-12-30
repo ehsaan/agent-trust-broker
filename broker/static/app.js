@@ -63,7 +63,8 @@ function requestCard(r) {
   if (r.can_remember) {
     const label = el("label", undefined, "check");
     remember = el("input"); remember.type = "checkbox";
-    label.append(remember, el("span", "Remember: this agent may use this item at this destination without asking, if the local review allows it"));
+    label.append(remember, el("span", `Remember for 30 days: ${r.client} may do exactly this without asking, if the local review allows it: ${r.covers}`
+      + (r.sends ? ". What it sends can be different each time" : "")));
     card.append(label);
   }
   const row = el("div", undefined, "row");
@@ -136,7 +137,8 @@ async function refresh() {
   }), "None yet.");
   if (changed("grants", s.grants)) fill("grants", s.grants.map((g) => {
     const card = el("div", undefined, "card");
-    card.append(el("h3", `${g.client}: ${g.item}`), el("div", g.dest));
+    card.append(el("h3", `${g.client}: ${g.item}`), el("div", g.dest),
+      el("div", `Until ${new Date(g.until * 1000).toLocaleDateString()}`));
     const row = el("div", undefined, "row");
     row.append(button("Revoke", "bad", async () => { await call("revoke", g); await refresh(); say("Revoked."); }));
     card.append(row); return card;

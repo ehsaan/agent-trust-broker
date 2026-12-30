@@ -6,7 +6,7 @@ import pytest
 from conftest import ADDRESS, SSN, TOKEN, VALUES
 
 from broker.actions import derive
-from broker.redact import redact, redact_body
+from broker.redact import redact, redact_response
 from broker.vault import Vault, WrongKey
 
 
@@ -48,8 +48,8 @@ def test_redaction(shown):
 
 def test_json_escapes_do_not_hide_values():
     hidden = '{"a": "' + "".join(f"\\u{ord(c):04x}" for c in SSN) + '", "n": 123456789}'
-    out = redact_body(hidden, VALUES)
-    assert "6789" not in out and json.dumps("ordinary") == redact_body('"ordinary"', VALUES)
+    out = redact_response(hidden, VALUES)
+    assert "6789" not in out and json.dumps("ordinary") == redact_response('"ordinary"', VALUES)
 
 
 def test_derive(monkeypatch):

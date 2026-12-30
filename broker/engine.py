@@ -11,6 +11,7 @@ from .actions import api, derive, document, form
 from .assessor import Assessor, Verdict
 from .audit import Audit
 from .policy import Decision, Denied, Policy
+from .redact import redact
 from .uploads import Uploads
 from .vault import Vault
 from .web import WebAccess
@@ -148,16 +149,21 @@ class Engine:
         self.sweep()
         return [r for r in self.requests.values() if r.status == "waiting_for_owner"]
 
+    def can_remember(self, r: Request) -> bool:
+        """Grants are stored and shown as text, so an address that holds a stored value cannot be one."""
+        d = r.decision
+        return bool(d.tier == "medium" and not d.always_approve and d.grant and len(d.grant) <= 500
+                    and redact(d.grant, self.vault.values()) == d.grant)
+
     def approve(self, id: str, expected_hash: bytes, remember: bool, by: str = ""):
         """Called only after a passkey signed this request. Works once."""
         r = next((r for r in self.waiting() if r.id == id), None)
         if r is None or r.hash() != expected_hash:
             raise Denied("this request is no longer waiting")
         r.status = "running"
-        remember = remember and r.decision.tier == "medium" and not r.decision.always_approve
+        remember = remember and self.can_remember(r)
         if remember:
-            for i in r.items:
-                self.vault.grant(r.client, i, r.decision.dest)
+            self.vault.grant(r.client, r.item, r.decision.grant)
         self._log(r, "approved", remember=remember, passkey=by)
         self._spawn(self._run(r))
 
@@ -231,7 +237,7 @@ class Engine:
                  "tier": r.decision.tier, "action": r.action, "permitted_destination": r.decision.dest},
                 {"parameters": r.params, "reason": r.reason})
             step = next_step(r.decision.tier, r.decision.always_approve,
-                             all(self.vault.granted(r.client, i, r.decision.dest) for i in r.items), v.verdict)
+                             bool(r.decision.grant) and self.vault.granted(r.client, r.item, r.decision.grant), v.verdict)
             self._log(r, "reviewed", verdict=v.verdict, risk=v.risk, reasons=v.reasons, next=step,
                       params=r.params, reason=r.reason)
             if step == "deny":

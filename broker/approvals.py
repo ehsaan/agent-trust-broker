@@ -243,7 +243,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         stored = vault.names()
         return visible({
             "waiting": [{**r.details(), "expires": r.expires,
-                         "can_remember": r.decision.tier == "medium" and not r.decision.always_approve,
+                         "can_remember": engine.can_remember(r), "covers": r.decision.grant,
+                         "sends": r.params.get("method", "GET") != "GET",
                          "review": {"verdict": r.verdict.verdict, "risk": r.verdict.risk,
                                     "reasons": r.verdict.reasons}} for r in engine.waiting()],
             "items": [{"name": i.name, "description": i.description, "tier": i.tier, "stored": i.name in stored}

@@ -45,7 +45,7 @@ of the chat, but the document, website or service itself receives the real value
 \begin{tabularx}{\linewidth}{@{}lLL@{}}
 \toprule \textbf{Tier} & \textbf{When it asks you} & \textbf{Use it for}\\\midrule
 \low & Only if the local model has doubts & Country, ``over 18?''\\[2pt]
-\med & Until you tick ``Remember'' for that agent and destination. Documents always ask & Address, phone, limited API tokens\\[2pt]
+\med & Until you tick ``Remember'' for that agent and exact address, for 30 days. Forms, documents and sending data always ask & Address, phone, limited API tokens\\[2pt]
 \high & Every time & SSN, passport, bank account\\\bottomrule
 \end{tabularx}
 
@@ -69,7 +69,7 @@ The items must be in your policy and stored on the approval site. The web form a
 \begin{case}{envelope-open-text}{Letter with bank details}\ask{Write to my landlord asking for my deposit back, with my IBAN filled in by the trust broker.}The agent writes the letter with a placeholder. You download the finished text.\par\result{``completed''}\end{case}
 \begin{case}{code-branch}{Work with GitHub}\ask{Use the trust broker to list the 10 newest open issues in OWNER/REPO and summarize them.}The broker adds the token to the request.\par\result{the issues}\end{case}
 \begin{case}{window-maximize}{Web form}\ask{Fill in the application at www.example.com/apply with my details.}The agent completes the rest. You approve the whole form before it is submitted.\par\result{the next page, masked}\end{case}
-\begin{case}{bell}{Notify me}\ask{Run the tests, then send me a Pushover message with the outcome.}Choose ``Remember'' once, and Claude Code can do this by itself.\par\result{the status code}\end{case}
+\begin{case}{bell}{Notify me}\ask{Run the tests, then send me a Pushover message with the outcome.}You approve the message, or let the policy remember it for 30 days.\par\result{the status code}\end{case}
 \end{tcbraster}
 
 \section{Proposed secrets: personal data}

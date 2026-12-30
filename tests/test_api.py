@@ -97,6 +97,12 @@ async def test_secret_in_json_body(server):
     assert json.loads(Hostile.seen[-1][2]) == {"year": 2026, "ssn": SSN} and "6789" not in str(out)
 
 
+async def test_guesses_look_the_same(server):
+    rule = ApiRule(HOST, ("POST",), "/ssn", json_field="ssn")
+    right, wrong = [await go(server, "/ssn", rule, SSN, "POST", {"guess": g}) for g in (SSN, "123-45-6780")]
+    assert right == wrong
+
+
 async def test_status_only(server):
     assert await go(server, "/echo", ApiRule(HOST, ("GET",), "/echo", header="X", returns="status")) == {"status": 200}
 

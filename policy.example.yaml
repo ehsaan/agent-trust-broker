@@ -5,7 +5,8 @@
 # Put no secret values in this file. Enter them on the approval site.
 #
 # Tiers:  low     runs if the local model finds nothing wrong
-#         medium  asks you, unless you chose "remember" for that destination
+#         medium  asks you, unless you chose "remember" for exactly that question or address, in the last 30 days.
+#                 Requests that send data, web forms and documents always ask
 #         high    always asks you
 
 items:
@@ -54,6 +55,7 @@ items:
   #       header: Authorization         # or json_field: NAME, to put it in a JSON body
   #       format: "Bearer {value}"
   #       returns: body                 # or status, to hide the response
+  #       remember_sending: true        # "remember" may also cover POST and other sending, whatever is sent
 
 clients:
   claude-code:

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..policy import ApiRule
-from ..redact import redact_body
+from ..redact import redact_response
 
 MAX_BYTES = 64 * 1024
 
@@ -72,4 +72,4 @@ async def run(value: str, rule: ApiRule, params: dict, known: dict[str, str], *,
         text = data.decode(charset, "replace")
     except LookupError:
         text = data.decode("utf-8", "replace")
-    return {**result, "body": redact_body(text, known)}
+    return {**result, "body": redact_response(text, known, params["url"], params.get("body"))}

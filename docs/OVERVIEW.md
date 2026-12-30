@@ -24,7 +24,7 @@ the chat, but the document, website or service itself receives the real value.
 | Tier | When it asks you | Use it for |
 |---|---|---|
 | 🟢 low | Only if the local model has doubts | Country, "over 18?" |
-| 🟠 medium | Until you tick "Remember" for that agent and destination. Documents always ask | Address, phone, limited API tokens |
+| 🟠 medium | Until you tick "Remember" for that agent and exact address, for 30 days. Forms, documents and sending data always ask | Address, phone, limited API tokens |
 | 🔴 high | Every time | SSN, passport, bank account |
 
 Claude on the web and in the app asks you every time, whatever the tier.
@@ -51,7 +51,7 @@ The items must be in your policy and stored on the approval site. The web form a
 | ✉️ Letter with bank details | "Write to my landlord asking for my deposit back, with my IBAN filled in by the trust broker." | The agent writes the letter with a placeholder. You download the finished text | "completed" |
 | 🐙 Work with GitHub | "Use the trust broker to list the 10 newest open issues in OWNER/REPO and summarize them." | The broker adds the token to the request | the issues |
 | 🌐 Web form | "Fill in the application at www.example.com/apply with my details." | The agent completes the rest. You approve the whole form before it is submitted | the next page, masked |
-| 🔔 Notify me | "Run the tests, then send me a Pushover message with the outcome." | Choose "Remember" once, and Claude Code can do this by itself | the status code |
+| 🔔 Notify me | "Run the tests, then send me a Pushover message with the outcome." | You approve the message. With `remember_sending: true` in the policy, you can tick "Remember" and it asks once in 30 days | the status code |
 
 ## Proposed secrets: personal data
 

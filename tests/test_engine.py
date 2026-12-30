@@ -5,7 +5,7 @@ from conftest import REASON, SSN, TOKEN, VALUES, settle
 
 from broker import engine as engine_module
 from broker.engine import next_step
-from broker.policy import Denied
+from broker.policy import Denied, Policy
 
 LAST4 = {"function": "last4", "argument": None}
 COUNTRY = {"function": "country", "argument": None}
@@ -145,3 +145,52 @@ async def test_refusals_cannot_push_out_the_history(engine):
             engine.submit("limited", "derive", "nope", LAST4, REASON)
     events = [e["event"] for e in engine.audit.recent()]
     assert "important" in events and events.count("refused") == engine_module.MAX_REFUSED
+
+
+async def test_remember_covers_one_exact_request_for_30_days(engine, monkeypatch):
+    async def fake(*a, **k): return {"status": 200}
+    monkeypatch.setattr(engine_module.api, "run", fake)
+
+    async def ask(url, method="GET", body=None):
+        r = engine.submit("claude", "api_call", "bank_token", {"method": method, "url": url, "body": body}, REASON)
+        await settle(engine)
+        return r
+    url = "https://api.example.com/v1/accounts/1?from=may"
+    r = await ask(url)
+    engine.approve(r.id, r.hash(), True)
+    await settle(engine)
+    assert (await ask(url)).status == "completed"
+    for other in ("https://api.example.com/v1/accounts/2?from=may", url + "x", "https://api.example.com/v1/accounts/1"):
+        assert (await ask(other)).status == "waiting_for_owner"
+    engine.vault.db.execute("UPDATE grants SET created=created-30*24*3600")
+    assert (await ask(url)).status == "waiting_for_owner" and engine.vault.grants() == []
+    # An address that holds a stored value is not written down.
+    r = await ask(f"https://api.example.com/v1/accounts/1?q={SSN}")
+    engine.approve(r.id, r.hash(), True)
+    await settle(engine)
+    assert engine.vault.grants() == []
+
+
+@pytest.mark.parametrize("setting,asks", [({}, True), ({"remember_sending": True}, False)])
+async def test_sending_is_remembered_only_if_the_policy_says_so(engine, monkeypatch, setting, asks):
+    async def fake(*a, **k): return {"status": 200}
+    monkeypatch.setattr(engine_module.api, "run", fake)
+    engine.policy = Policy({"clients": {"claude": {"items": ["*"], "actions": ["api_call"]}}, "items": {"bank_token": {
+        "tier": "medium", "api": [{"host": "push.example.com", "methods": ["POST"], "path": "/send", "json_field": "token", **setting}]}}})
+    for n in (1, 2):
+        r = engine.submit("claude", "api_call", "bank_token",
+                          {"method": "POST", "url": "https://push.example.com/send", "body": {"message": f"Build {n}"}}, REASON)
+        await settle(engine)
+        if n == 1 or asks:
+            assert r.status == "waiting_for_owner" and engine.can_remember(r) != asks
+            engine.approve(r.id, r.hash(), True)
+            await settle(engine)
+        assert r.status == "completed"
+
+
+async def test_forms_are_never_remembered(engine):
+    page = {"page": "https://form.example.com/apply", "fields": [{"item": "address", "field": "Address"}]}
+    engine.policy.items["address"] = Policy({"items": {"address": {"tier": "medium", "forms": [
+        {"host": "form.example.com", "path": "/apply", "fields": ["Address"]}]}}}).items["address"]
+    d = engine.policy.evaluate("claude", "fill_form", "address", page)
+    assert d.always_approve and d.grant is None

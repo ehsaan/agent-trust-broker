@@ -5,10 +5,12 @@ from playwright.async_api import async_playwright
 from test_approvals import DOMAIN, LAST4, site  # noqa: F401
 from test_browser import FOUND
 
+from broker import engine as engine_module
+
 pytestmark = pytest.mark.skipif(not FOUND, reason="no browser installed")
 
 
-async def test_owner_uses_the_page(site, vault, engine):  # noqa: F811
+async def test_owner_uses_the_page(site, vault, engine, monkeypatch):  # noqa: F811
     async with async_playwright() as play:
         browser = await play.chromium.launch(executable_path=FOUND, chromium_sandbox=False)
         page = await browser.new_page()
@@ -54,5 +56,21 @@ async def test_owner_uses_the_page(site, vault, engine):  # noqa: F811
         await page.get_by_role("button", name="Approve").click()
         await says("Approved")
         await settle(engine)
-        assert r.result == {"result": {"answer": SSN[-4:]}} and not errors
+        assert r.result == {"result": {"answer": SSN[-4:]}}
+
+        async def fake(*a, **k): return {"status": 200}
+        monkeypatch.setattr(engine_module.api, "run", fake)
+        url = "https://api.example.com/v1/accounts/1?from=may"
+        engine.submit("claude", "api_call", "bank_token", {"method": "GET", "url": url, "body": None}, REASON)
+        await settle(engine)
+        await page.evaluate("refresh()")
+        box = page.locator("#waiting label.check")
+        assert f"may do exactly this without asking, if the local review allows it: GET {url}" in await box.inner_text()
+        await box.locator("input").check()
+        await page.get_by_role("button", name="Approve").click()
+        await page.locator("#grants", has_text="Until").wait_for()
+        assert url in await page.locator("#grants").inner_text() and "NaN" not in await page.locator("#grants").inner_text()
+        await page.locator("#grants").get_by_role("button", name="Revoke").click()
+        await says("Revoked")
+        assert not engine.vault.grants() and not errors
         await browser.close()

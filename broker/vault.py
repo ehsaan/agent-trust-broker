@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts REAL NOT NULL, clie
 """
 
 
+GRANT_SECONDS = 30 * 24 * 3600   # how long "Remember" lasts
+
+
 class WrongKey(Exception):
     pass
 
@@ -173,12 +176,13 @@ class Vault:
             self.db.execute("INSERT OR REPLACE INTO grants VALUES (?,?,?,?)", (client, item, dest, time.time()))
 
     def granted(self, client: str, item: str, dest: str) -> bool:
-        return self.db.execute("SELECT 1 FROM grants WHERE client=? AND item=? AND dest=?",
-                               (client, item, dest)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM grants WHERE client=? AND item=? AND dest=? AND created>?",
+                               (client, item, dest, time.time() - GRANT_SECONDS)).fetchone() is not None
 
     def grants(self) -> list[dict]:
-        return [dict(zip(("client", "item", "dest"), r))
-                for r in self.db.execute("SELECT client, item, dest FROM grants ORDER BY created DESC")]
+        return [dict(zip(("client", "item", "dest", "until"), r)) for r in self.db.execute(
+            "SELECT client, item, dest, created+? FROM grants WHERE created>? ORDER BY created DESC",
+            (GRANT_SECONDS, time.time() - GRANT_SECONDS))]
 
     def revoke(self, client: str, item: str, dest: str):
         with self.db:

@@ -205,7 +205,11 @@ There is no button to turn it on.
 
 - **Changing a stored value needs a passkey,** for that name and value only. Removing a passkey ends its sessions.
 - **Strangers cannot block sign-in.** The broker stores nothing for a sign-in until a passkey was accepted.
-- **"Remember" is narrower.** It never covers documents, and ends when the value or the agent's token is replaced.
+- **"Remember" is narrower.** It covers one question or one exact address, for 30 days. It never covers documents or
+  web forms, and requests that send data only if the policy has `remember_sending: true` for that API. It ends when the value or
+  the agent's token is replaced.
+- **API responses do not confirm guesses.** Stored values are hidden, and so is text the agent sent that could be a guess: 4 or
+  more digits, or a sent value with a digit in it. Both look the same. Guesses without any digit, such as a name, still show.
 - **`trust-broker update`** installs a copy that only root can change, after showing every difference. The source folder is
   writable by agents, and its scripts ran as root unseen.
 - **`trust-broker backup` and `check-backup`.** The check opens the copy with the recovery key, as a temporary user.

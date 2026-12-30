@@ -34,6 +34,7 @@ class ApiRule:
     format: str = "{value}"
     json_field: str | None = None
     returns: str = "body"
+    remember_sending: bool = False   # "Remember" also covers requests that send data
 
     def matches(self, method: str, host: str, path: str) -> bool:
         return method in self.methods and host == self.host and _path_matches(self.path, path)
@@ -75,6 +76,7 @@ class Decision:
     dest: str
     always_approve: bool
     rule: ApiRule | None = None
+    grant: str | None = None   # exactly what "Remember" covers
 
 
 def _path_matches(pattern: str, path: str) -> bool:
@@ -131,7 +133,7 @@ def _form_rule(data, where: str) -> FormRule:
 
 
 def _api_rule(data, where: str) -> ApiRule:
-    _only(data, {"host", "methods", "path", "header", "format", "json_field", "returns"}, where)
+    _only(data, {"host", "methods", "path", "header", "format", "json_field", "returns", "remember_sending"}, where)
     host, path = _host(data.get("host"), where), _path(data.get("path"), where)
     methods = data.get("methods")
     if not isinstance(methods, list) or not methods or any(m not in METHODS for m in methods):
@@ -149,7 +151,10 @@ def _api_rule(data, where: str) -> ApiRule:
     returns = data.get("returns", "body")
     if returns not in ("body", "status"):
         raise PolicyError(f"{where}: returns must be body or status")
-    return ApiRule(host, tuple(methods), path, header, fmt, json_field, returns)
+    sending = data.get("remember_sending", False)
+    if type(sending) is not bool:
+        raise PolicyError(f"{where}: remember_sending is true or false")
+    return ApiRule(host, tuple(methods), path, header, fmt, json_field, returns, sending)
 
 
 class Policy:
@@ -237,7 +242,7 @@ class Policy:
             elif arg is not None:
                 raise Denied("this function takes no argument")
             dest = f"derive {fn}" + (f"({arg})" if arg is not None else "")
-            return Decision(it.derive[fn]["tier"], dest, c.always_approve)
+            return Decision(it.derive[fn]["tier"], dest, c.always_approve, grant=dest)
         if action == "api_call":
             method, body = params.get("method"), params.get("body")
             host, path = check_url(params.get("url", ""))
@@ -248,7 +253,11 @@ class Policy:
                 raise Denied("GET requests cannot have a body")
             if rule.json_field and (not isinstance(body, dict) or rule.json_field in body):
                 raise Denied(f"body must be a JSON object without '{rule.json_field}'; the broker adds it")
-            return Decision(it.tier, f"{method} https://{rule.host}{rule.path}", c.always_approve, rule)
+            # An earlier approval says nothing about other data that the agent wants to send.
+            sends = method != "GET" and it.tier != "low" and not rule.remember_sending
+            query = urlsplit(params["url"]).query
+            exact = f"{method} https://{host}{path}" + (f"?{query}" if query else "")
+            return Decision(it.tier, f"{method} https://{rule.host}{rule.path}", c.always_approve or sends, rule, exact)
         if action == "fill_form":
             url = urlsplit(params["page"])
             on_page = [r for r in it.forms if url.scheme == "https" and url.netloc.lower() == r.host
@@ -258,7 +267,9 @@ class Policy:
                 or next((r for r in on_page if not r.fields), None)
             if rule is None:
                 raise Denied(f"{item} may not be put in this field on this page; see list_items")
-            return Decision(it.tier, f"form https://{rule.host}{rule.path}", c.always_approve or not rule.fields)
+            # A form also sends what the agent typed, so approving one is never remembered for the next.
+            return Decision(it.tier, f"form https://{rule.host}{rule.path}",
+                            c.always_approve or not rule.fields or it.tier != "low")
         if action == "fill_document":
             if not it.documents:
                 raise Denied(f"{item} may not be used in documents")
