@@ -2,18 +2,19 @@
 
 # The site where you approve requests and enter secrets. It needs a DNS record that
 # points to this machine's public address. Passkeys are tied to this name: if you
-# change it later, you must add your passkeys again.
-APPROVE_DOMAIN="approve.example.com"
+# change it later, you must add your passkeys again. Required, for example "approve.example.com".
+APPROVE_DOMAIN=""
 
 # For agents on other machines in your network. Leave empty to allow only this machine. It needs
 # a DNS record like the one above, for the certificate, but answers only the addresses in MCP_ALLOW.
-MCP_DOMAIN="mcp.example.com"
+# For example "mcp.example.com".
+MCP_DOMAIN=""
 MCP_ALLOW="private_ranges"             # or addresses such as "192.168.1.0/24", separated by spaces
 
 # Web access: lets claude.ai use the broker, over the internet. Off unless you set "yes" and run
 # setup-trust.sh. After that, turn it off and on with: sudo trust-broker web off|on
 WEB_ACCESS="no"
-LOGIN_DOMAIN="login.example.com"        # where you sign in; needs a DNS record like the others
+LOGIN_DOMAIN=""                        # where you sign in, such as "login.example.com"; needs a DNS record like the others
 WEB_ALLOW="160.79.104.0/21 153.61.216.0/21"   # who may reach MCP_DOMAIN: Anthropic's connector addresses,
                                        # from https://platform.claude.com/docs/en/api/ip-addresses
 

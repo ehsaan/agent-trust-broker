@@ -1,25 +1,84 @@
 # Trust broker
 
-Lets AI agents use your private data (SSN, bank details, address, API tokens) without seeing it.
-An agent asks for an action. Fixed rules check it, a local model reviews it, you approve risky
-requests with a passkey on your phone, and the agent gets only the result.
+**Let AI agents use your private data without showing it to them.**
 
-New here? Start with the [overview](docs/OVERVIEW.md) ([PDF](docs/overview/overview.pdf)): diagrams, use cases and secrets to add.
-The design is in [docs/PLAN.md](docs/PLAN.md). **All four phases are built:**
+Sometimes an agent such as Claude needs your social security number, address, bank details or an API key. Normally you paste it
+into the chat. It is then with a cloud provider, in your chat history, and open to any trick that makes the agent repeat it.
 
-- `derive`: fixed questions, such as "last 4 digits"
-- `api_call`: HTTPS requests in which the broker adds a token
-- `browser_*`: web forms, in the broker's own browser. You approve the page, the fields and the other contents of the form
-- `fill_document`: PDF forms and text. You download the result from the approval site; the agent never gets it
-- The approval site, and setup for Claude Code, Gemini CLI and agents on other machines in your network
-- Web access for Claude on the web and in the app, off by default
+The trust broker is a service on your own Linux machine that keeps those values, encrypted. An agent cannot ask for a value,
+only for something to be *done* with it. The broker does it and returns the result.
+
+**For example,** you ask Claude: "Fill in this tax form for me."
+
+1. **Claude does most of the work,** with its own tools. It reads the form and your documents, does the math, and works out what
+   goes in each field, such as the year, the amounts and the totals.
+2. **It leaves the private fields to the broker.** Claude sees that you have an item called `ssn`, but not its value. It sends the
+   form to the broker on your machine, with its own answers and a note: "put `ssn` in this field".
+3. **The broker checks your rules.** May this agent use this item, in this way? An AI model on your own machine also looks for
+   anything suspicious. It can block the request, but never skip your approval.
+4. **Everything stops until you approve.** Your phone shows the form with Claude's answers, and marks where your number will go.
+   Without your passkey (fingerprint, face or PIN), nothing private is filled in.
+5. **The broker completes the form on your machine.** You download it, check it and send it. Claude only hears that it is done.
+
+**What agents can ask for**
+
+| Request | Example | The agent gets |
+|---|---|---|
+| Answer a fixed question | "What are the last 4 digits?", "Over 18?" | That answer only |
+| Call an API | List my GitHub issues, with my token | The response, with your stored values hidden |
+| Fill in a web form | Apply on a website, with my address | The next page, with the filled-in values hidden |
+| Fill in a PDF or text | A tax form, or a letter with my IBAN | Only that it is done. You download the file |
+
+**You decide what is stored and how it may be used.** The broker starts with a few common items, such as `ssn` and `home_address`.
+Add your own on the approval site, for example a phone number, a passport number or an API key. For each new item you choose:
+
+- **How sensitive it is:** high always asks you. Medium lets you remember an exact question or API address for 30 days, but forms,
+  documents and sending data still ask every time. Low normally asks only if the local model has doubts.
+- **Which agents may use it:** for example Claude Code, but not Claude on the web.
+- **What it may be used for:** PDF forms and text documents, web forms on the sites you name, APIs you name, or showing only the
+  last 4 characters.
+
+Anything you did not allow is refused. A new item works at once, and your passkey confirms it.
+
+It works with Claude Code, Gemini CLI and other MCP clients, on the same machine or in your network. Claude on the web and in the
+app can use it too, but that is off by default.
+
+**It is not a complete shield.** The website or service you approve does receive the real value, and anyone with root on the
+machine can read everything. See [what it does not protect against](#what-it-does-not-protect-against).
+
+More: [overview with diagrams and use cases](docs/OVERVIEW.md) ([PDF](docs/overview/overview.pdf)),
+[common tasks and all commands](docs/README.md), [design decisions](docs/PLAN.md).
+
+## Requirements
+
+- **A Linux machine that is always on,** with systemd, an x86-64 processor and a TPM 2.0 chip, which protects the vault's key.
+  Developed on Ubuntu 26.04; not tested on others.
+- **[Caddy](https://caddyserver.com/docs/install),** installed as a service, with its configuration in `/etc/caddy/Caddyfile`.
+- **A domain name** for the approval site, with a DNS record that points to this machine, and ports 80 and 443 forwarded to it.
+- **A phone or computer with passkeys,** to approve requests.
+- **[Ollama](https://ollama.com/download)** on the same machine, with a model to review requests. See below.
+- **Some tools:** `sudo apt install python3-venv curl jq`
+
+### The local model
+
+The default is `gemma4:31b-it-qat`, a 19 GB download. It was developed with a graphics card with 24 GB of memory. Get it before
+you install:
+
+```bash
+ollama pull gemma4:31b-it-qat
+```
+
+For a smaller machine, set another model from Ollama as `MODEL` in `trust.conf`, with its full name as `ollama list` shows it. A
+smaller model misses more, and only the default was tested. If it is slow, increase `MODEL_TIMEOUT`.
+
+**It also works without a model,** but then every request asks you, also those with tier `low` and those you chose to remember.
+The installer remembers the exact version of the model. After you update it in Ollama, run
+`sudo trust-broker update --repin-model`; until then, every request asks you.
 
 ## Install
 
-You need a DNS record for the approval domain that points to this machine, and ports 80 and 443 forwarded to it.
-
 ```bash
-cp trust.conf.example trust.conf      # set APPROVE_DOMAIN
+cp trust.conf.example trust.conf      # then set APPROVE_DOMAIN in it; the rest can stay as it is
 sudo ./setup-trust.sh                 # review it first; note the recovery key it shows
 sudo trust-broker enroll-code         # then open the approval site and add your passkey
 sudoedit /etc/trust-broker/policy.yaml
@@ -34,25 +93,13 @@ It needs no change to the policy file.
 Run the `sudo` commands in your own terminal, not through an agent. On an iPhone, add the approval
 site to the Home Screen first, then turn on notifications there.
 
-## Update from an earlier phase
-
-```bash
-sudo trust-broker update                 # shows what changed, then asks. If it does not know 'update': sudo ./update-trust.sh
-sudoedit /etc/trust-broker/policy.yaml   # see policy.example.yaml
-sudo trust-broker check-policy && sudo systemctl restart trust-broker
-./clients/connect.sh claude-code         # optional: updates the instructions; asks for the token
-```
-
-In the policy, add `fill_form` and `fill_document` to the client's `actions`, and `forms` or `documents: true` to the
-items that may be used that way. If a site looks broken, the agent's snapshot lists the blocked hosts; add only the ones
-you trust to `also`, because a script from such a host can read what is filled in.
-
 ## Connect more agents
 
 **Gemini CLI on this machine:** install it (`npm install -g @google/gemini-cli`), add a `gemini-cli` client to the policy,
 restart the broker, then run `sudo trust-broker client-add gemini-cli` and `./clients/connect.sh gemini-cli`.
 
-**Another machine in your network:** set `MCP_DOMAIN` in `trust.conf` and run `sudo trust-broker update`. Add a client with
+**Another machine in your network:** create a DNS record like the one for the approval site, set that name as `MCP_DOMAIN` in
+`trust.conf`, and run `sudo trust-broker update`. Add a client with
 `remote: true` to the policy, restart the broker and create its token. Then, from this folder:
 
 ```bash
@@ -70,8 +117,9 @@ If a machine in your network gets no answer, your router may show its public add
 
 Off by default, because it is the only part that agents reach over the internet. To set it up:
 
-1. Create a DNS record for `LOGIN_DOMAIN` that points to this machine's public address.
-2. In `trust.conf`, set `WEB_ACCESS="yes"`. In `/etc/trust-broker/policy.yaml`, add a client with `web: true`.
+1. Choose two more domain names, one for agents and one for signing in. Create DNS records for them that point to this machine's
+   public address.
+2. In `trust.conf`, set them as `MCP_DOMAIN` and `LOGIN_DOMAIN`, and set `WEB_ACCESS="yes"`. In `/etc/trust-broker/policy.yaml`, add a client with `web: true`.
 3. Run `sudo trust-broker update`. It installs [Pocket ID](https://pocket-id.org) for the login, and at the end of step 6
    shows the URL, client ID and secret to enter in Claude under Settings > Connectors > Add custom connector.
 4. Run `sudo trust-broker web login-link`, open the link and add a passkey. Then click Connect in Claude.

@@ -5,6 +5,10 @@ Common tasks and all commands. Other documents: [overview with use cases](OVERVI
 
 Run these in your own terminal, not through an agent. They ask for your password when needed.
 
+**Which folder?** If agents have [their own user](../README.md#a-separate-user-for-agents), the broker is installed from
+`/srv/trust-release`, and this guide uses that path. Otherwise, use the folder that you ran `setup-trust.sh` from instead. The
+`agents` commands do not exist then, and `trust-menu deploy` installs straight from that folder.
+
 ## The menu
 
 ```bash
@@ -33,15 +37,15 @@ Use this installed command, never a copy in a folder that agents can change: it 
 
 ### Install changes
 
-1. The changes must be committed on `main`. Uncommitted changes are left out.
-2. Run `trust-menu deploy`. It copies `main` to `/srv/trust-release`, then shows every difference with the installed version.
+1. With a separate user for agents, the changes must be committed on `main`. Uncommitted changes are left out.
+2. Run `trust-menu deploy`. It copies `main` to `/srv/trust-release` if there is such a user, then shows every difference with the installed version.
 3. Read the differences. Press `q` to leave the list, then type `yes` to install, or anything else to stop.
 4. Reload the approval site on your phone. An open page keeps running the old version.
 
 If the new version does not start, the previous one is put back. Installing restarts the broker: waiting requests, uploaded
 forms and filled documents are dropped, and you are signed out of the approval site.
 
-The same without the menu: `agents release && sudo trust-broker update`
+The same without the menu: `agents release && sudo trust-broker update`, or only the second command without a user for agents.
 
 ### Publish changes on GitHub
 
@@ -57,6 +61,8 @@ The first time, it asks for two paths and saves them in `~/.config/trust-publish
 ### Change a setting
 
 - **What agents may do:** `trust-menu policy`. See `policy.example.yaml` for what is possible.
+- **A website that looks broken in the broker's browser:** the agent's snapshot lists the blocked hosts. Add only the ones you
+  trust to `also` in the policy, because a script from such a host can read what is filled in.
 - **Domains, ports, the model:** edit `/srv/trust-release/trust.conf`, then run `sudo trust-broker update`.
 - **A stored value:** on the approval site, under "Private items". It asks for your passkey.
 
@@ -129,4 +135,4 @@ To start everything again: `sudo systemctl start trust-broker-mcp.socket trust-b
 | `agents claude`, `agents gemini`, `agents git ...`, `agents bash` | Run a program as the agents' user |
 | `agents release` | Copy the commits on `main` to `/srv/trust-release` |
 | `sudo journalctl -u trust-broker -u trust-worker -u trust-login -e` | Log |
-| `sudo /srv/trust-release/uninstall-trust.sh` | Remove the broker. Keeps the vault, key and policy. First run `sudo trust-broker agents --undo` |
+| `sudo /srv/trust-release/uninstall-trust.sh` | Remove the broker. Keeps the vault, key and policy. If agents have their own user, first run `sudo trust-broker agents --undo` |
