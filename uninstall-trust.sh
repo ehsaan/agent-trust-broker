@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#
+# Removes the broker and its Caddy site. Keeps the vault, key and policy unless you add --delete-vault.
+#   sudo ./uninstall-trust.sh [--delete-vault]
+
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run this with sudo: sudo $0" >&2; exit 1; }
+[[ $# -eq 0 || $* == --delete-vault ]] || { echo "Unknown option: $*" >&2; exit 1; }
+TRUST_USER=$(systemctl show -p User --value trust-broker.service)
+if [[ ${1:-} == --delete-vault ]]; then
+    read -rp "This deletes all stored secrets for good. Type DELETE to continue: " answer
+    [[ $answer == DELETE ]] || { echo "Nothing was changed."; exit 1; }
+fi
+
+systemctl disable --now trust-broker.service trust-broker-mcp.socket trust-broker-approve.socket || true
+rm -f /etc/systemd/system/trust-broker{.service,-mcp.socket,-approve.socket}{,.bak.*} /usr/local/bin/trust-broker{,.bak.*}
+rm -rf /opt/trust-broker
+
+if [[ -f /etc/caddy/Caddyfile ]]; then
+    cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)"
+    sed -i '\#^import /etc/caddy/trust\.d/\*\.caddy$#d' /etc/caddy/Caddyfile
+fi
+rm -rf /etc/caddy/trust.d
+rm -f /etc/systemd/system/caddy.service.d/trust-admin.conf{,.bak.*}
+systemctl daemon-reload
+systemctl restart caddy
+
+if [[ ${1:-} == --delete-vault ]]; then
+    rm -rf /var/lib/trust-broker /etc/trust-broker /var/backups/trust-broker
+    [[ -z $TRUST_USER || $TRUST_USER == root ]] || userdel "$TRUST_USER"
+    echo "Removed everything."
+else
+    echo "Removed. Kept: /var/lib/trust-broker, /etc/trust-broker, /var/backups/trust-broker and the system user."
+fi
+echo "For Claude Code, also run: claude mcp remove --scope user trust-broker"

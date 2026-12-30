@@ -1,0 +1,406 @@
+#!/usr/bin/env bash
+#
+# Installs the trust broker: a local service that uses your secrets for AI agents
+# without showing them.
+#
+#   cp trust.conf.example trust.conf     # then edit it
+#   Review this script, then run:   sudo ./setup-trust.sh
+#
+#   agents -> 127.0.0.1:MCP_PORT -> broker -> local model -> your approval -> action
+#   your phone -> Caddy (HTTPS) -> /run/trust-approve.sock -> broker
+#
+#   --restore-key   ask for the recovery key instead of making a new master key
+#   --repin-model   accept the installed version of MODEL as the trusted one
+#
+# Safe to run again. Never overwrites the vault, the master key or policy.yaml.
+
+set -euo pipefail
+umask 022
+
+SRC=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+APP=/opt/trust-broker
+ETC=/etc/trust-broker
+STATE=/var/lib/trust-broker
+CRED=$ETC/master-key.cred
+SOCK=/run/trust-approve.sock
+CADDYFILE=/etc/caddy/Caddyfile
+CADDY_IMPORT="import /etc/caddy/trust.d/*.caddy"
+
+WARNINGS=0
+step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+ok()   { printf '    \033[32mok\033[0m    %s\n' "$*"; }
+warn() { printf '    \033[33mWARN\033[0m  %s\n' "$*"; WARNINGS=$((WARNINGS + 1)); }
+die()  { printf '\n\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+# write_file PATH MODE < content. Keeps a timestamped backup of a changed file.
+write_file() {
+    local path=$1 mode=$2 tmp
+    tmp=$(mktemp)
+    cat > "$tmp"
+    if [[ -e $path ]] && ! cmp -s "$tmp" "$path"; then
+        cp -a "$path" "$path.bak.$(date +%Y%m%d-%H%M%S)"
+    fi
+    install -m "$mode" "$tmp" "$path"
+    rm -f "$tmp"
+}
+
+wait_for() {   # SECONDS COMMAND...
+    local deadline=$((SECONDS + $1)); shift
+    until "$@" >/dev/null 2>&1; do
+        (( SECONDS < deadline )) || return 1
+        sleep 1
+    done
+}
+
+################################# 1. Settings ##################################
+
+step "1/7 Checking settings"
+
+[[ $EUID -eq 0 ]] || die "Run this with sudo: sudo $0"
+RESTORE_KEY=0 REPIN=0
+for arg in "$@"; do
+    case $arg in
+        --restore-key) RESTORE_KEY=1 ;;
+        --repin-model) REPIN=1 ;;
+        *) die "Unknown option: $arg" ;;
+    esac
+done
+
+# shellcheck disable=SC2034  # MCP_DOMAIN and LOGIN_DOMAIN are for later phases
+APPROVE_DOMAIN="" MCP_DOMAIN="" LOGIN_DOMAIN="" TRUST_USER="" MCP_PORT="" OLLAMA_URL="" MODEL=""
+MODEL_TIMEOUT="" APPROVAL_MINUTES=""
+[[ -f $SRC/trust.conf ]] || die "Copy trust.conf.example to trust.conf and edit it first."
+# Read, not sourced: trust.conf is writable by your account, and this runs as root.
+while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
+    [[ $line =~ ^([A-Z_]+)=\"([^\"\$\`\\]*)\"[[:space:]]*(#.*)?$ ]] || die "trust.conf: cannot read this line: $line"
+    case ${BASH_REMATCH[1]} in
+        APPROVE_DOMAIN|MCP_DOMAIN|LOGIN_DOMAIN|TRUST_USER|MCP_PORT|OLLAMA_URL|MODEL|MODEL_TIMEOUT|APPROVAL_MINUTES)
+            printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}" ;;
+        *) die "trust.conf: unknown setting ${BASH_REMATCH[1]}" ;;
+    esac
+done < "$SRC/trust.conf"
+
+domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+[[ $APPROVE_DOMAIN =~ $domain_re ]] || die "APPROVE_DOMAIN is not a valid domain name."
+[[ $TRUST_USER =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "TRUST_USER is not a valid user name."
+[[ $MCP_PORT =~ ^[0-9]+$ ]] && (( MCP_PORT >= 1024 && MCP_PORT <= 65535 )) || die "MCP_PORT must be 1024 to 65535."
+[[ $OLLAMA_URL =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ ]] || die "OLLAMA_URL must be on this machine."
+[[ $MODEL =~ ^[A-Za-z0-9._:/-]+$ ]] || die "MODEL is not valid."
+[[ $MODEL_TIMEOUT =~ ^[0-9]+$ && $APPROVAL_MINUTES =~ ^[0-9]+$ ]] || die "MODEL_TIMEOUT and APPROVAL_MINUTES must be numbers."
+
+for tool in python3 caddy curl jq systemd-creds; do
+    command -v "$tool" >/dev/null || die "$tool is missing."
+done
+python3 -c 'import venv, ensurepip' 2>/dev/null || die "Run first: apt-get install python3-venv"
+[[ -f $CADDYFILE ]] || die "$CADDYFILE does not exist."
+[[ -c /dev/tpmrm0 ]] || die "This machine has no usable TPM."
+ok "settings are valid; approval site: https://$APPROVE_DOMAIN"
+
+if systemctl is-active -q snap.lxd.daemon.unix.socket snap.lxd.daemon.service lxd-installer.socket 2>/dev/null; then
+    warn "LXD (or its installer) is active. Members of the lxd group can become root and read the vault."
+fi
+
+################################## 2. User #####################################
+
+step "2/7 System user"
+
+if id "$TRUST_USER" >/dev/null 2>&1; then
+    (( $(id -u "$TRUST_USER") != 0 && $(id -u "$TRUST_USER") < 1000 )) || die "$TRUST_USER exists and is not a system user."
+    [[ $(id -Gn "$TRUST_USER") == "$TRUST_USER" ]] || die "$TRUST_USER is in extra groups: $(id -Gn "$TRUST_USER")"
+else
+    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$TRUST_USER"
+fi
+ok "$TRUST_USER has no login, no sudo and no extra groups"
+
+################################# 3. Program ###################################
+
+step "3/7 Program"
+
+# A copy owned by root, so that programs running as you cannot change it.
+install -d -m 755 "$APP"
+rm -rf "$APP/new"
+install -d -m 755 "$APP/new"
+( cd "$SRC" && find broker clients -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
+install -m 644 "$SRC/requirements.txt" "$APP/new/requirements.txt"
+
+if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP/requirements.txt"; then
+    rm -rf "$APP/venv.new"
+    python3 -m venv "$APP/venv.new"
+    # Every package must match the hash in requirements.txt.
+    "$APP/venv.new/bin/python" -m pip install -q --disable-pip-version-check --no-cache-dir \
+        --only-binary :all: --require-hashes -r "$APP/new/requirements.txt" \
+        || die "Could not install the Python packages. The installed version was not changed."
+    rm -rf "$APP/venv"
+    mv "$APP/venv.new" "$APP/venv"
+fi
+rm -rf "$APP/broker" "$APP/clients"
+mv "$APP/new/broker" "$APP/new/clients" "$APP/new/requirements.txt" "$APP/"
+rm -rf "$APP/new"
+( cd "$APP" && venv/bin/python -m compileall -q broker )
+ok "installed in $APP"
+
+############################ 4. Configuration and key ###########################
+
+step "4/7 Configuration and master key"
+
+install -d -m 750 -g "$TRUST_USER" "$ETC"
+install -d -m 700 -o "$TRUST_USER" -g "$TRUST_USER" "$STATE"
+if [[ ! -e $ETC/policy.yaml ]]; then
+    install -m 640 -g "$TRUST_USER" "$SRC/policy.example.yaml" "$ETC/policy.yaml"
+    ok "created $ETC/policy.yaml; edit it to suit you"
+fi
+
+installed_digest() {
+    curl -fsS --max-time 10 "$OLLAMA_URL/api/tags" \
+        | jq -r --arg m "$MODEL" '[.models[] | select(.name == $m) | .digest][0] // ""'
+}
+OLD_MODEL=$(sed -n 's/^MODEL=//p' "$ETC/trust.env" 2>/dev/null || true)
+DIGEST=$(sed -n 's/^MODEL_DIGEST=//p' "$ETC/trust.env" 2>/dev/null || true)
+NOW=$(installed_digest || true)
+if [[ -z $NOW ]]; then
+    warn "$MODEL was not found in Ollama. Until it is, every request will ask you."
+elif [[ -z $DIGEST || $OLD_MODEL != "$MODEL" || $REPIN == 1 ]]; then
+    DIGEST=$NOW
+    ok "pinned $MODEL at ${DIGEST:0:12}"
+elif [[ $DIGEST != "$NOW" ]]; then
+    warn "$MODEL has changed. If you updated it yourself, run: sudo $0 --repin-model"
+fi
+write_file "$ETC/trust.env" 644 <<EOF
+APPROVE_DOMAIN=$APPROVE_DOMAIN
+OLLAMA_URL=$OLLAMA_URL
+MODEL=$MODEL
+MODEL_DIGEST=$DIGEST
+MODEL_TIMEOUT=$MODEL_TIMEOUT
+APPROVAL_MINUTES=$APPROVAL_MINUTES
+EOF
+
+seal_key() {   # reads the key on stdin; no PCRs, so firmware updates do not lock the vault
+    ( umask 077; systemd-creds encrypt --with-key=host+tpm2 --tpm2-pcrs= --name=master-key - "$CRED.new" )
+    mv "$CRED.new" "$CRED"
+}
+NEW_KEY=""
+if (( RESTORE_KEY )); then
+    [[ -t 0 ]] || die "Run --restore-key in a terminal."
+    read -rsp "    Recovery key: " KEY; echo
+    KEY=$(tr -d ' -' <<< "$KEY" | tr 'A-F' 'a-f')
+    [[ $KEY =~ ^[0-9a-f]{64}$ ]] || die "The recovery key has 64 characters, 0-9 and a-f."
+    [[ ! -e $CRED ]] || cp -a "$CRED" "$CRED.bak.$(date +%Y%m%d-%H%M%S)"
+    printf '%s' "$KEY" | seal_key
+    unset KEY
+elif [[ ! -e $CRED ]]; then
+    [[ ! -e $STATE/vault.db ]] || die "A vault exists but its key is missing. Run: sudo $0 --restore-key"
+    NEW_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32), end="")')
+    printf '%s' "$NEW_KEY" | seal_key
+fi
+[[ $(systemd-creds decrypt --name=master-key "$CRED" - | wc -c) == 64 ]] || die "The TPM could not unseal the master key."
+ok "master key is sealed to this machine's TPM"
+
+################################# 5. Service ###################################
+
+step "5/7 Service"
+
+write_file /etc/systemd/system/trust-broker.service 644 <<EOF
+[Unit]
+Description=Trust broker for AI agents
+After=network-online.target ollama.service
+Wants=network-online.target
+Requires=trust-broker-mcp.socket trust-broker-approve.socket
+
+[Service]
+User=$TRUST_USER
+Group=$TRUST_USER
+WorkingDirectory=$APP
+ExecStart=$APP/venv/bin/python -P -m broker serve
+Environment=PYTHONPATH=$APP PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=$ETC/trust.env
+LoadCredentialEncrypted=master-key:$CRED
+Sockets=trust-broker-mcp.socket trust-broker-approve.socket
+StateDirectory=trust-broker
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+MemoryMax=1G
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# It never needs other machines on your network.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# systemd holds these listeners, so no other program can take them over while the broker is down.
+write_file /etc/systemd/system/trust-broker-mcp.socket 644 <<EOF
+[Unit]
+Description=Trust broker, agent side
+
+[Socket]
+ListenStream=127.0.0.1:$MCP_PORT
+FileDescriptorName=mcp
+Service=trust-broker.service
+
+[Install]
+WantedBy=sockets.target
+EOF
+write_file /etc/systemd/system/trust-broker-approve.socket 644 <<EOF
+[Unit]
+Description=Trust broker, approval site (only for Caddy)
+
+[Socket]
+ListenStream=$SOCK
+SocketUser=root
+SocketGroup=caddy
+SocketMode=0660
+FileDescriptorName=approve
+Service=trust-broker.service
+
+[Install]
+WantedBy=sockets.target
+EOF
+
+write_file /usr/local/bin/trust-broker 755 <<EOF
+#!/usr/bin/env bash
+# Runs a trust-broker command with the vault key. Installed by setup-trust.sh.
+set -euo pipefail
+[[ \$EUID -eq 0 ]] || { echo "Run this with sudo: sudo trust-broker \$*" >&2; exit 1; }
+[[ \${1:-} != serve ]] || { echo "Use: sudo systemctl start trust-broker" >&2; exit 1; }
+args=(--pipe --wait --collect --quiet -p EnvironmentFile=$ETC/trust.env
+    -p LoadCredentialEncrypted=master-key:$CRED -p PrivateNetwork=yes -p LimitCORE=0 -p UMask=0077
+    -p NoNewPrivileges=yes -p ProtectSystem=strict -p WorkingDirectory=$APP
+    -E PYTHONPATH=$APP -E PYTHONDONTWRITEBYTECODE=1)
+if [[ \${1:-} == scan ]]; then            # needs root to read your files; can write nothing
+    [[ \$# -eq 2 ]] && set -- scan "\$(realpath -- "\$2")"
+    args+=(-p ProtectHome=read-only)
+else
+    args+=(-p User=$TRUST_USER -p Group=$TRUST_USER -p ProtectHome=yes -p ReadWritePaths=$STATE)
+fi
+exec systemd-run "\${args[@]}" $APP/venv/bin/python -P -m broker "\$@"
+EOF
+
+systemctl daemon-reload
+trust-broker check-policy || die "Fix $ETC/policy.yaml, then run this again."
+systemctl stop trust-broker.service 2>/dev/null || true
+systemctl enable -q trust-broker.service trust-broker-mcp.socket trust-broker-approve.socket
+systemctl restart trust-broker-mcp.socket trust-broker-approve.socket \
+    || die "Could not open the listeners. Is port $MCP_PORT in use? See: ss -ltnp"
+systemctl start trust-broker.service
+ok "trust-broker is started"
+
+################################## 6. Caddy ####################################
+
+step "6/7 Caddy (HTTPS)"
+
+# Caddy's admin API has no login. On its default port, any local program could replace
+# the approval site with a fake one. Move it to a socket that only Caddy can use.
+install -d -m 755 /etc/systemd/system/caddy.service.d
+write_file /etc/systemd/system/caddy.service.d/trust-admin.conf 644 <<'EOF'
+[Service]
+Environment=CADDY_ADMIN=unix//run/caddy/admin.sock
+RuntimeDirectory=caddy
+RuntimeDirectoryMode=0700
+EOF
+
+install -d -m 755 /etc/caddy/trust.d
+write_file /etc/caddy/trust.d/trust.caddy 644 <<EOF
+$APPROVE_DOMAIN {
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy unix/$SOCK
+}
+EOF
+# write_file's backups end in .bak.DATE, so the import below does not load them.
+
+if ! grep -qxF "$CADDY_IMPORT" "$CADDYFILE"; then
+    candidate=$(mktemp "$CADDYFILE.XXXXXX")
+    { cat "$CADDYFILE"; printf '\n%s\n' "$CADDY_IMPORT"; } > "$candidate"
+    if ! caddy validate --config "$candidate" --adapter caddyfile >/dev/null 2>&1; then
+        rm -f "$candidate"
+        die "The new Caddy configuration is not valid. $CADDYFILE was not changed."
+    fi
+    write_file "$CADDYFILE" 644 < "$candidate"
+    rm -f "$candidate"
+fi
+caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 \
+    || die "Caddy's configuration is not valid. See: caddy validate --config $CADDYFILE"
+systemctl daemon-reload
+systemctl restart caddy
+ok "Caddy serves https://$APPROVE_DOMAIN"
+
+################################# 7. Checks ####################################
+
+step "7/7 Checking everything"
+
+mcp_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "http://127.0.0.1:$MCP_PORT/mcp"; }
+mcp_ready() { [[ $(mcp_code) == 401 ]]; }
+if wait_for 30 mcp_ready; then ok "agents need a token"; else warn "The broker does not answer. See: journalctl -u trust-broker -e"; fi
+
+if [[ $(curl -fsS --max-time 5 --unix-socket "$SOCK" http://localhost/ 2>/dev/null) == *"Trust broker"* ]]; then
+    ok "the approval site answers"
+else
+    warn "The approval site does not answer. See: journalctl -u trust-broker -e"
+fi
+if curl -s --max-time 3 http://127.0.0.1:2019/config/ >/dev/null; then
+    warn "Caddy's admin API is still open on port 2019. Local programs could fake the approval site."
+else
+    ok "Caddy's admin API is private"
+fi
+if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+    exposed=0
+    for path in "$STATE/vault.db" "$CRED" "$ETC/policy.yaml" "$SOCK" \
+                "/proc/$(systemctl show -p MainPID --value trust-broker)/mem"; do
+        if runuser -u "$SUDO_USER" -- test -r "$path"; then warn "$SUDO_USER can read $path"; exposed=1; fi
+    done
+    (( exposed )) || ok "$SUDO_USER cannot read the vault, key, policy, approval socket or broker memory"
+fi
+if ! getent hosts "$APPROVE_DOMAIN" >/dev/null; then
+    warn "$APPROVE_DOMAIN has no DNS record yet. Add one that points to this machine's public address."
+elif [[ $(curl -fsS --max-time 10 --resolve "$APPROVE_DOMAIN:443:127.0.0.1" "https://$APPROVE_DOMAIN/" 2>/dev/null) == *"Trust broker"* ]]; then
+    ok "https://$APPROVE_DOMAIN works"
+else
+    warn "https://$APPROVE_DOMAIN does not work yet. The certificate can take a minute. See: journalctl -u caddy -e"
+fi
+
+if [[ -n $NEW_KEY ]]; then
+    cat <<EOF
+
+  RECOVERY KEY. Write it down and keep it offline. It is shown only now, and is the
+  only way to open a backup of the vault if this machine's board fails:
+
+    $(sed 's/.\{8\}/& /g' <<< "$NEW_KEY")
+
+  Then clear the screen and scrollback:  clear && printf '\\033[3J'
+EOF
+fi
+cat <<EOF
+
+Next:
+  1. sudo trust-broker enroll-code           then add your passkey at https://$APPROVE_DOMAIN
+  2. sudoedit $ETC/policy.yaml               then: sudo systemctl restart trust-broker
+  3. Enter your values on the approval site
+  4. sudo trust-broker client-add claude-code
+  5. $SRC/clients/claude-code.sh             as yourself, not with sudo; asks for that token
+Run the sudo commands in your own terminal, not through an agent.
+EOF
+(( WARNINGS == 0 )) || printf '\n%s warning(s) above.\n' "$WARNINGS"

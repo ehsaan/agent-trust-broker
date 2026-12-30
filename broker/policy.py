@@ -1,0 +1,223 @@
+"""Fixed rules. Anything the policy file does not list is denied."""
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import yaml
+
+from .actions import derive
+
+TIERS = ("low", "medium", "high")
+ACTIONS = ("derive", "api_call")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+SAFE_HEADER = re.compile(r"^[A-Za-z0-9-]+$")
+SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.~:@!$&'()*+,;=-]*$")  # no % escapes: they hide things
+SAFE_QUERY = re.compile(r"^[A-Za-z0-9/_.~:@!$&'()*+,;=?%\[\]-]*$")
+NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class PolicyError(Exception):
+    """The policy file is wrong."""
+
+
+class Denied(Exception):
+    """The request is not allowed. The message is shown to the agent."""
+
+
+@dataclass(frozen=True)
+class ApiRule:
+    host: str
+    methods: tuple[str, ...]
+    path: str
+    header: str | None = None
+    format: str = "{value}"
+    json_field: str | None = None
+    returns: str = "body"
+
+    def matches(self, method: str, host: str, path: str) -> bool:
+        return method in self.methods and host == self.host and _path_matches(self.path, path)
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    description: str
+    tier: str
+    derive: dict[str, dict] = field(default_factory=dict)
+    api: tuple[ApiRule, ...] = ()
+
+
+@dataclass(frozen=True)
+class Client:
+    name: str
+    items: tuple[str, ...]
+    actions: tuple[str, ...]
+    always_approve: bool = False
+    rate_per_hour: int = 30
+
+
+@dataclass(frozen=True)
+class Decision:
+    tier: str
+    dest: str
+    always_approve: bool
+    rule: ApiRule | None = None
+
+
+def _path_matches(pattern: str, path: str) -> bool:
+    """'*' matches one path segment, a final '**' matches everything below."""
+    want, have = pattern.split("/"), path.split("/")
+    if want[-1] == "**":
+        want, have = want[:-1], have[:len(want) - 1] if len(have) >= len(want) else []
+    return len(want) == len(have) and all(
+        (w == "*" and h != "") or w == h for w, h in zip(want, have))
+
+
+def _only(data, allowed: set[str], where: str) -> dict:
+    if not isinstance(data, dict):
+        raise PolicyError(f"{where}: expected a mapping")
+    if extra := set(map(str, data)) - allowed:
+        raise PolicyError(f"{where}: unknown setting {', '.join(sorted(extra))}")
+    return data
+
+
+def _tier(value, where: str) -> str:
+    if value not in TIERS:
+        raise PolicyError(f"{where}: tier must be one of {', '.join(TIERS)}")
+    return value
+
+
+def _api_rule(data, where: str) -> ApiRule:
+    _only(data, {"host", "methods", "path", "header", "format", "json_field", "returns"}, where)
+    host, path = str(data.get("host", "")).lower(), str(data.get("path", ""))
+    methods = data.get("methods")
+    if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host) or re.fullmatch(r"[0-9.]+", host):
+        raise PolicyError(f"{where}: host must be one full domain name, without wildcards")
+    if not isinstance(methods, list) or not methods or any(m not in METHODS for m in methods):
+        raise PolicyError(f"{where}: methods must be a list from {', '.join(METHODS)}")
+    if not SAFE_PATH.match(path) or "**" in path[:-2]:
+        raise PolicyError(f"{where}: path must start with / ('**' only at the end)")
+    header, json_field = data.get("header"), data.get("json_field")
+    if bool(header) == bool(json_field):
+        raise PolicyError(f"{where}: set either header or json_field")
+    if header and (not SAFE_HEADER.match(header) or header.lower() in ("host", "content-length", "transfer-encoding")):
+        raise PolicyError(f"{where}: this header is not allowed")
+    if json_field and "GET" in methods:
+        raise PolicyError(f"{where}: json_field cannot be used with GET")
+    fmt = data.get("format", "{value}")
+    if not isinstance(fmt, str) or fmt.count("{value}") != 1:
+        raise PolicyError(f"{where}: format must contain {{value}} once")
+    returns = data.get("returns", "body")
+    if returns not in ("body", "status"):
+        raise PolicyError(f"{where}: returns must be body or status")
+    return ApiRule(host, tuple(methods), path, header, fmt, json_field, returns)
+
+
+class Policy:
+    def __init__(self, data: dict):
+        _only(data, {"clients", "items"}, "policy")
+        self.items: dict[str, Item] = {}
+        self.clients: dict[str, Client] = {}
+        for name, d in (data.get("items") or {}).items():
+            where = f"items.{name}"
+            if not NAME.match(str(name)):
+                raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
+            _only(d, {"description", "tier", "derive", "api"}, where)
+            tier = _tier(d.get("tier"), where)
+            functions = {}
+            for fn, opts in (d.get("derive") or {}).items():
+                opts = _only(opts or {}, {"tier", "values"}, f"{where}.derive.{fn}")
+                if fn not in derive.FUNCTIONS:
+                    raise PolicyError(f"{where}.derive.{fn}: choose from {', '.join(derive.FUNCTIONS)}")
+                if fn in derive.NEEDS_ARG and not (
+                        isinstance(opts.get("values"), list) and opts["values"]
+                        and all(type(v) is int for v in opts["values"])):
+                    raise PolicyError(f"{where}.derive.{fn}: needs 'values', a list of whole numbers")
+                functions[fn] = {"tier": _tier(opts.get("tier", tier), f"{where}.derive.{fn}"),
+                                 "values": opts.get("values")}
+            rules = tuple(_api_rule(r, f"{where}.api[{i}]") for i, r in enumerate(d.get("api") or []))
+            self.items[name] = Item(name, str(d.get("description", "")), tier, functions, rules)
+        for name, d in (data.get("clients") or {}).items():
+            where = f"clients.{name}"
+            if not NAME.match(str(name)):
+                raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
+            _only(d, {"items", "actions", "always_approve", "rate_per_hour"}, where)
+            items, actions = d.get("items"), d.get("actions")
+            if not isinstance(items, list) or any(i != "*" and i not in self.items for i in items):
+                raise PolicyError(f"{where}: items must be a list of item names, or ['*']")
+            if not isinstance(actions, list) or any(a not in ACTIONS for a in actions):
+                raise PolicyError(f"{where}: actions must be a list from {', '.join(ACTIONS)}")
+            always, rate = d.get("always_approve", False), d.get("rate_per_hour", 30)
+            if type(always) is not bool or type(rate) is not int or rate < 1:
+                raise PolicyError(f"{where}: always_approve is true/false, rate_per_hour a number")
+            self.clients[name] = Client(name, tuple(items), tuple(actions), always, rate)
+
+    @classmethod
+    def load(cls, path: Path) -> "Policy":
+        try:
+            return cls(yaml.safe_load(path.read_text()) or {})
+        except yaml.YAMLError as e:
+            raise PolicyError(f"not valid YAML: {e}") from None
+
+    def client(self, name: str) -> Client:
+        if name not in self.clients:
+            raise Denied("this client is not in the policy")
+        return self.clients[name]
+
+    def visible(self, client: str) -> list[Item]:
+        c = self.client(client)
+        return [i for i in self.items.values() if "*" in c.items or i.name in c.items]
+
+    def evaluate(self, client: str, action: str, item: str, params: dict) -> Decision:
+        c = self.client(client)
+        it = next((i for i in self.visible(client) if i.name == item), None)
+        if it is None:
+            raise Denied("unknown item; see list_items")
+        if action not in c.actions:
+            raise Denied(f"this client may not use {action}")
+        if action == "derive":
+            fn, arg = params.get("function"), params.get("argument")
+            if fn not in it.derive:
+                raise Denied(f"this function is not allowed for {item}")
+            allowed = it.derive[fn]["values"]
+            if fn in derive.NEEDS_ARG:
+                if type(arg) is not int or arg not in allowed:
+                    raise Denied(f"argument must be one of {allowed}")
+            elif arg is not None:
+                raise Denied("this function takes no argument")
+            dest = f"derive {fn}" + (f"({arg})" if arg is not None else "")
+            return Decision(it.derive[fn]["tier"], dest, c.always_approve)
+        if action == "api_call":
+            method, body = params.get("method"), params.get("body")
+            host, path = check_url(params.get("url", ""))
+            rule = next((r for r in it.api if r.matches(method, host, path)), None)
+            if rule is None:
+                raise Denied(f"this method, host and path are not allowed for {item}")
+            if method == "GET" and body is not None:
+                raise Denied("GET requests cannot have a body")
+            if rule.json_field and (not isinstance(body, dict) or rule.json_field in body):
+                raise Denied(f"body must be a JSON object without '{rule.json_field}'; the broker adds it")
+            return Decision(it.tier, f"{method} https://{rule.host}{rule.path}", c.always_approve, rule)
+        raise Denied("unknown action")
+
+
+def check_url(url: str) -> tuple[str, str]:
+    """Return (host, path) of a plain https URL, or raise Denied."""
+    if not isinstance(url, str) or len(url) > 2000 or not url.isascii():
+        raise Denied("invalid URL")
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        raise Denied("invalid URL") from None
+    path = u.path or "/"
+    if u.scheme != "https" or not u.hostname or port not in (None, 443):
+        raise Denied("only https URLs on the standard port are allowed")
+    if "@" in u.netloc or "\\" in url or "#" in url or any(c <= " " for c in url):
+        raise Denied("invalid URL")
+    if not SAFE_PATH.match(path) or not SAFE_QUERY.match(u.query):
+        raise Denied("the URL contains characters that are not allowed")
+    if "//" in path or any(s in (".", "..") for s in path.split("/")):
+        raise Denied("the URL path is not in its simplest form")
+    return u.hostname.lower(), path

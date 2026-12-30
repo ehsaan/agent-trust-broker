@@ -1,0 +1,157 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const say = (text) => { $("message").textContent = text; };
+
+// Everything is added as text, never as HTML: much of it was written by agents.
+function el(tag, text, className) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (className) e.className = className;
+  return e;
+}
+function button(text, className, action) {
+  const b = el("button", text, className);
+  b.type = "button";
+  b.onclick = () => attempt(b, action);
+  return b;
+}
+async function attempt(b, action) {
+  b.disabled = true; say("");
+  try { await action(); } catch (e) { say(e.name === "NotAllowedError" ? "Cancelled." : e.message); }
+  b.disabled = false;
+}
+async function call(path, data) {
+  const r = await fetch("/api/" + path, data === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+  const out = await r.json();
+  if (r.status === 401) show(false);
+  if (!r.ok) throw new Error(out.error);
+  return out;
+}
+async function usePasskey(kind, data) {
+  const start = await call(kind + "/start", data);
+  const credential = await navigator.credentials.get({
+    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(start.options) });
+  return call(kind + "/finish", { id: start.id, credential: credential.toJSON() });
+}
+
+function show(signedIn) {
+  $("signin").hidden = signedIn; $("home").hidden = !signedIn; $("logout").hidden = !signedIn;
+}
+
+function requestCard(r) {
+  const card = el("div", undefined, "card");
+  card.append(el("h3", `${r.client} wants to use ${r.item}`));
+  const list = el("dl");
+  const add = (name, value, cls) => list.append(el("dt", name), el("dd", value, cls));
+  add("Sensitivity", r.tier, r.tier === "high" ? "high" : "");
+  add("Allowed by rule", r.dest);
+  for (const [k, v] of Object.entries(r.params))
+    if (v !== null) add(`Request: ${k}`, typeof v === "string" ? v : JSON.stringify(v, null, 2), "agent");
+  add("Reason given by the agent (not verified)", r.reason, "agent");
+  add("Local review", `${r.review.verdict}${r.review.risk === null ? "" : `, risk ${r.review.risk} of 10`}. ${r.review.reasons}`);
+  add("Expires", new Date(r.expires * 1000).toLocaleTimeString());
+  card.append(list);
+  let remember;
+  if (r.can_remember) {
+    const label = el("label", undefined, "check");
+    remember = el("input"); remember.type = "checkbox";
+    label.append(remember, el("span", "Remember: this agent may use this item at this destination without asking, if the local review allows it"));
+    card.append(label);
+  }
+  const row = el("div", undefined, "row");
+  row.append(
+    button("Approve", "", async () => {
+      await usePasskey("approve", { request: r.id, remember: !!remember?.checked });
+      await refresh(); say("Approved.");
+    }),
+    button("Deny", "bad", async () => { await call("deny", { request: r.id }); await refresh(); say("Denied."); }));
+  card.append(row);
+  return card;
+}
+
+function itemCard(i) {
+  const card = el("div", undefined, "card");
+  card.append(el("h3", `${i.name}: ${i.stored ? "stored" : "no value yet"}`),
+    el("div", [i.description, i.tier && `Sensitivity: ${i.tier}`].filter(Boolean).join(". ")));
+  const row = el("div", undefined, "row");
+  if (i.tier) row.append(button(i.stored ? "Replace value" : "Add value", "quiet", async () => {
+    if (card.querySelector("form")) return;
+    const form = el("form"), label = el("label", "New value"), input = el("textarea"), save = el("button", "Save");
+    input.required = true; input.autocomplete = "off"; input.spellcheck = false; input.rows = 3;
+    label.append(input); form.append(label, save);
+    form.onsubmit = (e) => { e.preventDefault(); attempt(save, async () => {
+      await call("items/set", { name: i.name, value: input.value.trim() });
+      input.value = ""; form.remove(); await refresh(); say(`Saved ${i.name}.`);
+    }); };
+    card.append(form); input.focus();
+  }));
+  if (i.stored) row.append(button("Delete", "bad", async () => {
+    if (!confirm(`Delete the stored value of ${i.name}?`)) return;
+    await call("items/delete", { name: i.name }); await refresh(); say(`Deleted ${i.name}.`);
+  }));
+  card.append(row);
+  return card;
+}
+
+function fill(id, cards, empty) { $(id).replaceChildren(...(cards.length ? cards : [el("p", empty)])); }
+
+let last = {};
+function changed(name, value) {   // redraw only what changed, so typing and ticks are not lost
+  const text = JSON.stringify(value);
+  if (last[name] === text) return false;
+  last[name] = text; return true;
+}
+let pushKey;
+async function refresh() {
+  const s = await call("state");
+  if ($("home").hidden) last = {};
+  show(true); pushKey = s.push_key;
+  if (changed("waiting", s.waiting)) fill("waiting", s.waiting.map(requestCard), "Nothing is waiting.");
+  const items = [...s.items, ...s.orphans.map((name) => ({ name, description: "Not in the policy file", stored: true }))];
+  if (changed("items", items)) fill("items", items.map(itemCard), "Add items to the policy file first.");
+  if (changed("grants", s.grants)) fill("grants", s.grants.map((g) => {
+    const card = el("div", undefined, "card");
+    card.append(el("h3", `${g.client}: ${g.item}`), el("div", g.dest));
+    const row = el("div", undefined, "row");
+    row.append(button("Revoke", "bad", async () => { await call("revoke", g); await refresh(); say("Revoked."); }));
+    card.append(row); return card;
+  }), "None.");
+  if (changed("history", s.history)) fill("history", s.history.map((h) => {
+    const card = el("div", undefined, "card");
+    card.append(el("h3", `${new Date(h.ts * 1000).toLocaleString()}: ${h.event}`),
+      el("div", [h.client, h.item, h.dest].filter(Boolean).join(" · ")));
+    if (h.detail && h.detail !== "{}") card.append(el("dd", h.detail, "agent"));
+    return card;
+  }), "Nothing yet.");
+  const registration = await navigator.serviceWorker?.getRegistration();
+  $("push").hidden = !("PushManager" in window) || !!(await registration?.pushManager.getSubscription());
+}
+
+$("login").onclick = () => attempt($("login"), async () => { await usePasskey("login", {}); await refresh(); });
+$("logout").onclick = () => attempt($("logout"), async () => { await call("logout", {}); show(false); });
+$("push").onclick = () => attempt($("push"), async () => {
+  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked in the browser settings.");
+  await navigator.serviceWorker.register("/sw.js");
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+  await call("push", { subscription: subscription.toJSON() });
+  await refresh(); say("Notifications are on. A test is on its way.");
+});
+$("enroll").onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  attempt(form.querySelector("button"), async () => {
+    const start = await call("enroll/start", { code: form.code.value });
+    const credential = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(start.options) });
+    await call("enroll/finish", { id: start.id, label: form.label.value, credential: credential.toJSON() });
+    form.reset(); say("Passkey added. You can sign in now.");
+  });
+};
+
+const poll = () => refresh().catch((e) => { if ($("signin").hidden && $("home").hidden) show(false);
+  if (e.message !== "sign in first") say(e.message); });
+poll();
+setInterval(() => { if (!document.hidden && !$("home").hidden) poll(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("home").hidden) poll(); });

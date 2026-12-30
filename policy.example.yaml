@@ -1,0 +1,54 @@
+# What agents may do. Anything not listed here is denied.
+# Installed as /etc/trust-broker/policy.yaml. After editing it there:
+#   sudo trust-broker check-policy && sudo systemctl restart trust-broker
+#
+# Put no secret values in this file. Enter them on the approval site.
+#
+# Tiers:  low     runs if the local model finds nothing wrong
+#         medium  asks you, unless you chose "remember" for that destination
+#         high    always asks you
+
+items:
+  ssn:
+    description: Social security number
+    tier: high
+    derive:
+      last4: {}                         # uses the item's tier
+
+  birth_date:
+    description: Date of birth, stored as 1990-12-31
+    tier: high
+    derive:
+      age_over: {tier: low, values: [18, 21]}   # only these ages can be asked
+
+  home_address:
+    description: Home address, with the country on the last line
+    tier: medium
+    derive:
+      country: {tier: low}
+      in_eu: {tier: low}
+
+  iban:
+    description: Bank account number
+    tier: high
+    derive:
+      last4: {tier: medium}
+      country: {tier: low}
+
+  # An API token. The broker adds it to requests; the agent never sees it.
+  # github_token:
+  #   description: Read-only GitHub token
+  #   tier: medium
+  #   api:
+  #     - host: api.github.com
+  #       methods: [GET]
+  #       path: /repos/*/*/issues       # * is one part of the path; a final ** is everything below
+  #       header: Authorization         # or json_field: NAME, to put it in a JSON body
+  #       format: "Bearer {value}"
+  #       returns: body                 # or status, to hide the response
+
+clients:
+  claude-code:
+    items: ["*"]                        # or a list of names
+    actions: [derive, api_call]
+    rate_per_hour: 30

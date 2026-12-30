@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trust broker</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><h1>Trust broker</h1><button id="logout" class="quiet" hidden>Sign out</button></header>
+<p id="message" role="status" aria-live="polite"></p>
+<main id="signin" hidden>
+  <button id="login">Sign in with passkey</button>
+  <details>
+    <summary>Add a passkey</summary>
+    <p>On the server, run <code>sudo trust-broker enroll-code</code>. The code works once, for an hour.</p>
+    <form id="enroll">
+      <label>Code <input name="code" autocomplete="off" autocapitalize="none" required></label>
+      <label>Name for this device <input name="label" maxlength="60" value="Phone" required></label>
+      <button>Add passkey</button>
+    </form>
+  </details>
+</main>
+<main id="home" hidden>
+  <section><h2>Waiting for you</h2><div id="waiting"></div>
+    <button id="push" class="quiet" hidden>Turn on notifications</button></section>
+  <section><h2>Private items</h2><p>Values can be replaced or deleted here, but never shown.</p><div id="items"></div></section>
+  <section><h2>Remembered approvals</h2><div id="grants"></div></section>
+  <section><details><summary>History</summary><div id="history"></div></details></section>
+</main>
+</body>
+</html>

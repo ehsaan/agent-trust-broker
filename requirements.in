@@ -1,0 +1,6 @@
+fastmcp==4.2.12
+webauthn==3.1.0
+pywebpush==2.5.0
+cryptography==51.0.1
+PyYAML==6.0.5
+httpx==0.29.0

@@ -1,0 +1,18 @@
+# Settings for setup-trust.sh. Copy to trust.conf and edit. Plain NAME="value" lines only.
+
+# The site where you approve requests and enter secrets. It needs a DNS record that
+# points to this machine's public address. Passkeys are tied to this name: if you
+# change it later, you must add your passkeys again.
+APPROVE_DOMAIN="approve.example.com"
+
+# Used from phase 3 (agents on other machines) and phase 4 (web apps). Not used yet.
+MCP_DOMAIN="mcp.example.com"
+LOGIN_DOMAIN="login.example.com"
+
+TRUST_USER="user-trust"                # system user that owns the vault; created if missing
+MCP_PORT="8090"                        # for agents on this machine; 127.0.0.1 only
+
+OLLAMA_URL="http://127.0.0.1:11434"
+MODEL="gemma4:31b-it-qat"              # reviews requests
+MODEL_TIMEOUT="120"                    # seconds, including loading the model
+APPROVAL_MINUTES="10"

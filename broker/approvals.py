@@ -1,0 +1,288 @@
+"""The owner's website: passkey sign-in, approvals, entering secrets, history."""
+import hashlib, json, logging, secrets, time, unicodedata
+from pathlib import Path
+
+import webauthn
+from starlette.applications import Starlette
+from starlette.requests import Request as Http
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Route
+from webauthn.helpers import base64url_to_bytes, options_to_json_dict
+from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor,
+                                      ResidentKeyRequirement, UserVerificationRequirement)
+
+from .audit import Audit
+from .config import Config
+from .engine import Engine
+from .policy import Denied
+from .push import Push
+from .vault import Vault
+
+log = logging.getLogger("trust.approvals")
+STATIC = Path(__file__).parent / "static"
+FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+         "/style.css": ("style.css", "text/css"), "/sw.js": ("sw.js", "text/javascript"),
+         "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
+COOKIE = "__Host-session"
+SESSION_SECONDS = 15 * 60
+CHALLENGE_SECONDS = 5 * 60
+MAX_BODY = 32 * 1024
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                               "connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+class Refused(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def visible(value):
+    """Show invisible and direction-changing characters, so agent text cannot disguise itself."""
+    if isinstance(value, str):
+        return "".join(c if c == "\n" or unicodedata.category(c)[0] != "C" else f"\\u{{{ord(c):x}}}" for c in value)
+    if isinstance(value, dict):
+        return {visible(k): visible(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [visible(v) for v in value]
+    return value
+
+
+class Challenges:
+    """Single-use passkey challenges."""
+
+    def __init__(self):
+        self.open: dict[str, tuple] = {}
+
+    def add(self, kind: str, challenge: bytes, data=None) -> str:
+        now = time.time()
+        self.open = {k: v for k, v in self.open.items() if v[3] > now}
+        if len(self.open) >= 500:
+            raise Refused("too many sign-in attempts; wait a few minutes", 429)
+        id = secrets.token_urlsafe(18)
+        self.open[id] = (kind, challenge, data, now + CHALLENGE_SECONDS)
+        return id
+
+    def take(self, kind: str, id) -> tuple[bytes, object]:
+        found = self.open.pop(id, None) if isinstance(id, str) else None
+        if not found or found[0] != kind or found[3] < time.time():
+            raise Refused("this step has expired; try again")
+        return found[1], found[2]
+
+
+def approval_challenge(request_hash: bytes, remember: bool, nonce: bytes) -> bytes:
+    """What the passkey signs: this exact request, this choice, once."""
+    return hashlib.sha256(b"approve\0" + request_hash + bytes([remember]) + nonce).digest()
+
+
+def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Push) -> Starlette:
+    challenges = Challenges()
+    sessions: dict[str, float] = {}
+
+    def signed_in(http: Http):
+        if sessions.get(http.cookies.get(COOKIE, ""), 0) < time.time():
+            raise Refused("sign in first", 401)
+
+    async def body(http: Http) -> dict:
+        if http.headers.get("origin") != config.origin:
+            raise Refused("wrong origin", 403)
+        raw = bytearray()
+        async for chunk in http.stream():
+            raw += chunk
+            if len(raw) > MAX_BODY:
+                raise Refused("too large", 413)
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise Refused("invalid request")
+        return data
+
+    def text(data: dict, name: str, limit: int = 200) -> str:
+        value = data.get(name)
+        if not isinstance(value, str) or not value or len(value) > limit:
+            raise Refused(f"invalid {name}")
+        return value
+
+    def passkey_options(challenge: bytes) -> dict:
+        return options_to_json_dict(webauthn.generate_authentication_options(
+            rp_id=config.approve_domain, challenge=challenge,
+            allow_credentials=[PublicKeyCredentialDescriptor(id=i) for i in vault.passkey_ids()],
+            user_verification=UserVerificationRequirement.REQUIRED))
+
+    def check_passkey(credential, challenge: bytes):
+        try:
+            id = base64url_to_bytes(credential["rawId"])
+            public_key, count = vault.passkey(id)
+            done = webauthn.verify_authentication_response(
+                credential=credential, expected_challenge=challenge, expected_rp_id=config.approve_domain,
+                expected_origin=config.origin, credential_public_key=public_key,
+                credential_current_sign_count=count, require_user_verification=True)
+        except Exception as e:
+            log.warning("passkey refused: %s", type(e).__name__)
+            raise Refused("the passkey was not accepted", 403) from None
+        vault.used_passkey(id, done.new_sign_count)
+
+    # Enrolling and signing in
+    async def enroll_start(http):
+        data = await body(http)
+        code = text(data, "code").strip().lower()
+        if not vault.enroll_code_valid(code):
+            raise Refused("the code is wrong or has expired", 403)
+        options = webauthn.generate_registration_options(
+            rp_id=config.approve_domain, rp_name="Trust broker", user_name="owner", user_id=b"owner",
+            authenticator_selection=AuthenticatorSelectionCriteria(
+                resident_key=ResidentKeyRequirement.PREFERRED,
+                user_verification=UserVerificationRequirement.REQUIRED),
+            exclude_credentials=[PublicKeyCredentialDescriptor(id=i) for i in vault.passkey_ids()])
+        return {"id": challenges.add("enroll", options.challenge, code), "options": options_to_json_dict(options)}
+
+    async def enroll_finish(http):
+        data = await body(http)
+        challenge, code = challenges.take("enroll", data.get("id"))
+        label = text(data, "label", 60)
+        try:
+            done = webauthn.verify_registration_response(
+                credential=data.get("credential"), expected_challenge=challenge, expected_origin=config.origin,
+                expected_rp_id=config.approve_domain, require_user_verification=True)
+        except Exception as e:
+            log.warning("registration refused: %s", type(e).__name__)
+            raise Refused("the passkey was not accepted", 403) from None
+        if not vault.use_enroll_code(code):
+            raise Refused("the code has already been used", 403)
+        vault.add_passkey(done.credential_id, done.credential_public_key, done.sign_count, label)
+        audit.write("passkey added", label=label)
+        return {"ok": True}
+
+    async def login_start(http):
+        await body(http)
+        challenge = secrets.token_bytes(32)
+        return {"id": challenges.add("login", challenge), "options": passkey_options(challenge)}
+
+    async def login_finish(http):
+        data = await body(http)
+        challenge, _ = challenges.take("login", data.get("id"))
+        check_passkey(data.get("credential"), challenge)
+        now = time.time()
+        for token in [t for t, until in sessions.items() if until < now]:
+            del sessions[token]
+        token = secrets.token_urlsafe(32)
+        sessions[token] = now + SESSION_SECONDS
+        response = JSONResponse({"ok": True})
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, path="/", secure=True, httponly=True,
+                            samesite="strict")
+        return response
+
+    async def logout(http):
+        await body(http)
+        sessions.pop(http.cookies.get(COOKIE, ""), None)
+        return {"ok": True}
+
+    # Overview
+    async def state(http):
+        signed_in(http)
+        stored = vault.names()
+        return visible({
+            "waiting": [{**r.details(), "expires": r.expires,
+                         "can_remember": r.decision.tier == "medium" and not r.decision.always_approve,
+                         "review": {"verdict": r.verdict.verdict, "risk": r.verdict.risk,
+                                    "reasons": r.verdict.reasons}} for r in engine.waiting()],
+            "items": [{"name": i.name, "description": i.description, "tier": i.tier, "stored": i.name in stored}
+                      for i in engine.policy.items.values()],
+            "orphans": sorted(stored - set(engine.policy.items)),
+            "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
+
+    # Approving
+    async def approve_start(http):
+        signed_in(http)
+        data = await body(http)
+        r = next((r for r in engine.waiting() if r.id == data.get("request")), None)
+        if r is None:
+            raise Refused("this request is no longer waiting", 404)
+        remember = data.get("remember") is True
+        challenge = approval_challenge(r.hash(), remember, secrets.token_bytes(32))
+        return {"id": challenges.add("approve", challenge, (r.id, r.hash(), remember)),
+                "options": passkey_options(challenge)}
+
+    async def approve_finish(http):
+        signed_in(http)
+        data = await body(http)
+        challenge, (id, hash, remember) = challenges.take("approve", data.get("id"))
+        check_passkey(data.get("credential"), challenge)
+        engine.approve(id, hash, remember)
+        return {"ok": True}
+
+    async def deny(http):
+        signed_in(http)
+        engine.deny(text(await body(http), "request"))
+        return {"ok": True}
+
+    async def revoke(http):
+        signed_in(http)
+        data = await body(http)
+        grant = [text(data, k, 500) for k in ("client", "item", "dest")]
+        vault.revoke(*grant)
+        audit.write("grant revoked", *grant)
+        return {"ok": True}
+
+    # Secrets: they go in, but there is no way to read them back
+    async def set_item(http):
+        signed_in(http)
+        data = await body(http)
+        name, value = text(data, "name"), text(data, "value", 10_000)
+        if name not in engine.policy.items:
+            raise Refused("this item is not in the policy file")
+        vault.set(name, value)
+        audit.write("value stored", item=name)
+        return {"ok": True}
+
+    async def delete_item(http):
+        signed_in(http)
+        name = text(await body(http), "name")
+        if name not in vault.names():
+            raise Refused("no value is stored for this item", 404)
+        vault.delete(name)
+        audit.write("value deleted", item=name)
+        return {"ok": True}
+
+    async def subscribe(http):
+        signed_in(http)
+        await push.subscribe((await body(http)).get("subscription"))
+        push.notify()
+        return {"ok": True}
+
+    def api(handler):
+        async def run(http):
+            try:
+                result = await handler(http)
+                response = result if isinstance(result, JSONResponse) else JSONResponse(result)
+            except Refused as e:
+                response = JSONResponse({"error": str(e)}, e.status)
+            except (Denied, ValueError) as e:
+                response = JSONResponse({"error": str(e) if isinstance(e, Denied) else "invalid request"}, 400)
+            except Exception as e:
+                log.error("request failed: %s", type(e).__name__)
+                response = JSONResponse({"error": "internal error"}, 500)
+            response.headers.update(HEADERS)
+            return response
+        return run
+
+    def file(name, kind):
+        async def serve(_):
+            return FileResponse(STATIC / name, media_type=kind, headers=HEADERS)
+        return serve
+
+    posts = {"enroll/start": enroll_start, "enroll/finish": enroll_finish, "login/start": login_start,
+             "login/finish": login_finish, "logout": logout, "approve/start": approve_start,
+             "approve/finish": approve_finish, "deny": deny, "revoke": revoke, "items/set": set_item,
+             "items/delete": delete_item, "push": subscribe}
+    return Starlette(routes=[
+        *(Route(path, file(*f)) for path, f in FILES.items()),
+        Route("/api/state", api(state)),
+        *(Route(f"/api/{path}", api(h), methods=["POST"]) for path, h in posts.items())])
