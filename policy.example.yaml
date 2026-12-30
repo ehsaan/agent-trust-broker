@@ -2,6 +2,9 @@
 # Installed as /etc/trust-broker/policy.yaml. After editing it there:
 #   sudo trust-broker check-policy && sudo systemctl restart trust-broker
 #
+# You can also add items on the approval site, without this file. Those are only for the agents you tick there; "*" does
+# not cover them.
+#
 # Put no secret values in this file. Enter them on the approval site.
 #
 # Tiers:  low     runs if the local model finds nothing wrong

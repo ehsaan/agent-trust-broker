@@ -75,6 +75,43 @@ async def test_owner_uses_the_page(site, vault, engine, monkeypatch):  # noqa: F
         await says("Deleted empty")
         assert "empty" not in vault.names()
 
+        # A new item, with an API and a web form.
+        await page.fill("#additem [name=name]", "mail_key")
+        await page.fill("#additem [name=description]", "Mail service")
+        await page.fill("#additem [name=value]", "sk-Fake-998877")
+        await page.select_option("#additem [name=tier]", "medium")
+        assert await page.locator("#agents input:checked").evaluate_all("(all) => all.map((c) => c.value)") == ["claude", "remote"]
+        await page.uncheck("#agents input[value=remote]")
+        await page.check("#additem [name=last4]")
+        await page.click("#addapi")
+        await page.fill(".api [name=host]", "not a domain")
+        await page.fill(".api [name=path]", "/v1/*")
+        await page.fill(".api [name=methods]", "get, post")
+        await page.click("#addsite")
+        await page.fill(".site [name=host]", "www.example.com")
+        await page.fill(".site [name=path]", "/apply/*")
+        await page.fill(".site [name=fields]", "API key, Key")
+        await page.click("#addsite")
+        await page.locator(".site").nth(1).get_by_role("button", name="Remove").click()
+        await page.evaluate("last = {}; refresh()")     # as after signing in again: nothing typed or ticked is lost
+        assert not await page.is_checked("#agents input[value=remote]")
+        await page.get_by_role("button", name="Save item").click()
+        await says("host must be one full domain name")
+        await page.fill(".api [name=host]", "api.mail.example")
+        if folder := os.environ.get("TRUST_SCREENSHOTS"):
+            await page.set_viewport_size({"width": 420, "height": 900})
+            await page.locator("#adding").screenshot(path=f"{folder}/add.png")
+        await page.get_by_role("button", name="Save item").click()
+        await says("Added mail_key")
+        added = engine.policy.items["mail_key"]
+        assert vault.get("mail_key") == "sk-Fake-998877" and added.clients == ("claude",) and added.tier == "medium"
+        assert added.api[0].methods == ("GET", "POST") and added.api[0].format == "Bearer {value}" and list(added.derive) == ["last4"]
+        assert [f.fields for f in added.forms] == [("api key", "key")] and not added.documents
+        assert await page.input_value("#additem [name=value]") == "" and await page.locator("#uses fieldset").count() == 0
+        await page.locator("#items .card", has_text="mail_key:").get_by_role("button", name="Delete").click()
+        await says("Deleted mail_key")
+        assert "mail_key" not in engine.policy.items
+
         r = engine.submit("claude", "derive", "ssn", LAST4, REASON)
         await settle(engine)
         await page.evaluate("refresh()")

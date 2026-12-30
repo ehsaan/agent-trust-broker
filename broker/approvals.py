@@ -14,8 +14,9 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyC
 from .audit import Audit
 from .config import Config
 from .engine import Engine
-from .policy import Denied
+from .policy import Denied, Policy, PolicyError
 from .push import Push
+from .redact import redact
 from .uploads import MAX_BYTES
 from .vault import Vault
 from .worker import WorkerFailed
@@ -261,8 +262,10 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
                          "sends": r.params.get("method", "GET") != "GET",
                          "review": {"verdict": r.verdict.verdict, "risk": r.verdict.risk,
                                     "reasons": r.verdict.reasons}} for r in engine.waiting()],
-            "items": [{"name": i.name, "description": i.description, "tier": i.tier, "stored": i.name in stored}
+            "items": [{"name": i.name, "description": i.description, "tier": i.tier, "stored": i.name in stored,
+                       "added": i.clients is not None, "clients": [c for c in i.clients or () if c in engine.policy.clients]}
                       for i in engine.policy.items.values()],
+            "clients": [{"name": c.name, "all": "*" in c.items} for c in engine.policy.clients.values()],
             "orphans": sorted(stored - set(engine.policy.items)),
             "documents": [{"id": k, **{n: d[n] for n in ("name", "client", "items", "until")}}
                           for k, d in reversed(engine.documents.items())],
@@ -368,12 +371,49 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
                 raise Refused("this is not what the passkey was asked for", 403)
             by = vault.passkey_label(check_passkey(http, "changing a value", data.get("credential"), challenge))
             if value is None:
-                vault.delete(name)
+                engine.delete_item(name)
             else:
                 vault.set(name, value)
             audit.write("value deleted" if value is None else "value stored", item=name, passkey=by)
             return {"ok": True}
         return finish
+
+    # New items: the passkey is asked for the value together with everything agents may do with it.
+    def new_item(data: dict) -> tuple[str, dict, list, str, bytes]:
+        name, value, item, clients = text(data, "name", 64), text(data, "value", 10_000), data.get("item"), data.get("clients")
+        if name in vault.names():
+            raise Refused("a value is already stored under this name; delete it first")
+        try:
+            Policy({}).add(name, item, clients)   # only checks it
+            if name in engine.policy.items:
+                raise PolicyError(f"there is already an item called {name}")
+        except PolicyError as e:
+            raise Refused(str(e)) from None
+        if unknown := set(clients) - set(engine.policy.clients):
+            raise Refused(f"no such agent: {', '.join(sorted(unknown))}")
+        # Agents see the name and description.
+        shown = f"{name}\n{item.get('description', '')}"
+        if value.strip().casefold() in shown.casefold() or redact(shown, {"value": value}) != shown:
+            raise Refused("the name or description contains the value, and agents can see those")
+        return name, item, clients, value, hashlib.sha256(json.dumps([name, item, clients, value]).encode()).digest()
+
+    async def add_start(http):
+        signed_in(http)
+        digest = new_item(await body(http))[-1]
+        challenge = hashlib.sha256(b"add\0" + digest + secrets.token_bytes(32)).digest()
+        return {"id": challenges.add("add", challenge, digest), "options": passkey_options(challenge)}
+
+    async def add_finish(http):
+        signed_in(http)
+        data = await body(http)
+        challenge, approved = challenges.take("add", data.get("id"))
+        name, item, clients, value, digest = new_item(data)
+        if digest != approved:
+            raise Refused("this is not what the passkey was asked for", 403)
+        by = vault.passkey_label(check_passkey(http, "adding an item", data.get("credential"), challenge))
+        engine.add_item(name, item, clients, value)
+        audit.write("item added", item=name, passkey=by, rules=item, clients=clients)
+        return {"ok": True}
 
     async def subscribe(http):
         signed_in(http)
@@ -439,6 +479,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
     posts = {"enroll/start": enroll_start, "enroll/finish": enroll_finish, "login/start": login_start,
              "login/finish": login_finish, "logout": logout, "approve/start": approve_start,
              "approve/finish": approve_finish, "deny": deny, "revoke": revoke,
+             "items/add/start": add_start, "items/add/finish": add_finish,
              "items/set/start": start_change("set"), "items/set/finish": finish_change("set"),
              "items/delete/start": start_change("delete"), "items/delete/finish": finish_change("delete"), "push": subscribe,
              "web/off": web_off, "forms/add": add_form, "forms/delete": delete_form}

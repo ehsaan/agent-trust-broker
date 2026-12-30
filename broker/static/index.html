@@ -33,7 +33,28 @@
     <div id="forms"></div>
     <form id="addform"><label>Blank PDF, at most 10 MB <input type="file" name="file" accept="application/pdf,.pdf" required></label>
       <button>Upload</button></form></section>
-  <section><h2>Private items</h2><p>Values can be replaced or deleted here, but never shown.</p><div id="items"></div></section>
+  <section><h2>Private items</h2><p>Values can be replaced or deleted here, but never shown.</p><div id="items"></div>
+    <details id="adding"><summary>Add an item</summary>
+      <form id="additem">
+        <p>For example an API key or a phone number. To change what is allowed later, delete the item and add it again.</p>
+        <label>Name, which agents see <input name="name" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]*" placeholder="phone_number"
+          title="Lowercase letters, digits, - and _" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+        <label>Description, which agents see <input name="description" maxlength="200" placeholder="Mobile phone number" autocomplete="off" required></label>
+        <label>Value, which agents never see <textarea name="value" rows="3" maxlength="10000" autocomplete="off" autocapitalize="none" spellcheck="false" required></textarea></label>
+        <label>When to ask you <select name="tier">
+          <option value="high">High: always</option>
+          <option value="medium">Medium: unless you chose "Remember"</option>
+          <option value="low">Low: only if the local review has doubts</option></select></label>
+        <fieldset><legend>Agents that may use it</legend><div id="agents"></div></fieldset>
+        <fieldset><legend>What they may do with it</legend>
+          <label class="check"><input type="checkbox" name="documents"><span>Put it in a document that only you can download</span></label>
+          <label class="check"><input type="checkbox" name="last4"><span>See its last 4 characters</span></label>
+          <div id="uses"></div>
+          <div class="row"><button type="button" id="addapi" class="quiet">Allow an API</button>
+            <button type="button" id="addsite" class="quiet">Allow a web form</button></div>
+        </fieldset>
+        <button>Save item</button>
+      </form></details></section>
   <section><h2>Remembered approvals</h2><div id="grants"></div></section>
   <section id="web" hidden><h2>Internet access</h2><p id="webstate"></p>
     <button id="weboff" class="bad">Turn off web access</button></section>

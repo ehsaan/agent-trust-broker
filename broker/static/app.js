@@ -111,6 +111,7 @@ function itemCard(i) {
   const card = el("div", undefined, "card");
   card.append(el("h3", `${i.name}: ${i.stored ? "stored" : "no value yet"}`),
     el("div", [i.description, i.tier && `Sensitivity: ${i.tier}`].filter(Boolean).join(". ")));
+  if (i.added) card.append(el("div", `Added here. Agents that may use it: ${i.clients.join(", ") || "none"}`));
   const row = el("div", undefined, "row");
   if (i.tier) row.append(button(i.stored ? "Replace value" : "Add value", "quiet", async () => {
     if (card.querySelector("form")) return;
@@ -124,12 +125,67 @@ function itemCard(i) {
     card.append(form); input.focus();
   }));
   if (i.stored) row.append(button("Delete", "bad", async () => {
-    if (!confirm(`Delete the stored value of ${i.name}?`)) return;
+    if (!confirm(i.added ? `Delete ${i.name}, with its value and what is allowed?` : `Delete the stored value of ${i.name}?`)) return;
     await usePasskey("items/delete", { name: i.name }); await refresh(); say(`Deleted ${i.name}.`);
   }));
   card.append(row);
   return card;
 }
+
+// Adding an item: each API or web form is a block of fields.
+function field(name, text, options = {}) {
+  const label = el("label", text), input = el(options.choices ? "select" : "input");
+  const { choices, ...rest } = options;
+  for (const [value, title] of choices || []) { const o = el("option", title); o.value = value; input.append(o); }
+  Object.assign(input, { name, autocomplete: "off", autocapitalize: "none", spellcheck: false, required: true, ...rest });
+  label.append(input); return label;
+}
+function useBlock(kind, title, ...fields) {
+  const block = el("fieldset", undefined, kind), remove = el("button", "Remove", "bad");
+  remove.type = "button"; remove.onclick = () => block.remove();
+  block.append(el("legend", title), ...fields, remove);
+  $("uses").append(block); block.querySelector("input").focus();
+}
+$("addapi").onclick = () => useBlock("api", "API",
+  field("host", "Domain", { placeholder: "api.example.com" }),
+  field("path", "Path: * is one part, a final ** is everything below", { placeholder: "/v1/messages" }),
+  field("methods", "Methods, separated by commas", { value: "GET" }),
+  field("header", "Header that carries the value", { value: "Authorization" }),
+  field("format", "Content of the header: {value} is replaced", { value: "Bearer {value}" }),
+  field("returns", "What the agent gets back", { choices: [["body", "The response"], ["status", "Only the status code"]] }));
+$("addsite").onclick = () => useBlock("site", "Web form",
+  field("host", "Domain", { placeholder: "www.example.com" }),
+  field("path", "Path: * is one part, a final ** is everything below", { placeholder: "/apply/*" }),
+  field("fields", "Field labels, separated by commas. If empty, any field, and it always asks you", { required: false, placeholder: "Phone number" }),
+  field("also", "Other domains the site needs, separated by commas", { required: false, placeholder: "cdn.example.com" }));
+function newItem(form) {
+  const blocks = (kind, read) => [...form.querySelectorAll(`fieldset.${kind}`)].map((block) => {
+    const get = (name) => block.querySelector(`[name=${name}]`).value.trim();
+    return read(get, (name) => get(name).split(",").map((x) => x.trim()).filter(Boolean));
+  });
+  return {
+    name: form.elements.name.value.trim(), value: form.elements.value.value.trim(),
+    clients: [...$("agents").querySelectorAll("input:checked")].map((c) => c.value),
+    item: {
+      description: form.elements.description.value.trim(), tier: form.elements.tier.value,
+      documents: form.elements.documents.checked, derive: form.elements.last4.checked ? { last4: {} } : {},
+      api: blocks("api", (get, list) => ({ host: get("host"), path: get("path"), methods: list("methods").map((m) => m.toUpperCase()),
+        header: get("header"), format: get("format"), returns: get("returns") })),
+      forms: blocks("site", (get, list) => ({ host: get("host"), path: get("path"), fields: list("fields"), also: list("also") })),
+    },
+  };
+}
+function clearNewItem() { $("additem").reset(); $("uses").replaceChildren(); }
+$("additem").onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  attempt(form.querySelector("button:not([type])"), async () => {
+    const data = newItem(form);
+    await usePasskey("items/add", data);
+    clearNewItem(); $("adding").open = false;
+    await refresh(); say(`Added ${data.name}.`);
+  });
+};
 
 function fill(id, cards, empty) { $(id).replaceChildren(...(cards.length ? cards : [el("p", empty)])); }
 
@@ -161,7 +217,14 @@ async function refresh() {
   show(true); pushKey = s.push_key;
   if (changed("waiting", s.waiting)) fill("waiting", s.waiting.map(requestCard), "Nothing is waiting.");
   const items = [...s.items, ...s.orphans.map((name) => ({ name, description: "Not in the policy file", stored: true }))];
-  if (changed("items", items)) fill("items", items.map(itemCard), "Add items to the policy file first.");
+  if (changed("items", items)) fill("items", items.map(itemCard), "None yet. Add one below.");
+  const ticks = Object.fromEntries([...$("agents").querySelectorAll("input")].map((c) => [c.value, c.checked]));
+  if (changed("agents", s.clients)) fill("agents", s.clients.map((c) => {
+    const label = el("label", undefined, "check"), box = el("input");
+    box.type = "checkbox"; box.value = c.name; box.defaultChecked = c.all;   // as in the policy file
+    box.checked = ticks[c.name] ?? c.all;
+    label.append(box, el("span", c.name)); return label;
+  }), "There are no agents in the policy file yet.");
   $("web").hidden = s.web === null; $("weboff").hidden = !s.web;
   $("webstate").textContent = s.web ? "On: Claude on the web can ask for your items, after signing in. You approve every request."
     : "Off. To turn it on, run on the server: sudo trust-broker web on";
@@ -198,7 +261,7 @@ async function refresh() {
 }
 
 $("login").onclick = () => attempt($("login"), async () => { await usePasskey("login", {}); await refresh(); });
-$("logout").onclick = () => attempt($("logout"), async () => { await call("logout", {}); show(false); });
+$("logout").onclick = () => attempt($("logout"), async () => { await call("logout", {}); clearNewItem(); show(false); });
 $("addform").onsubmit = (e) => {
   e.preventDefault();
   const form = e.target, file = form.file.files[0];

@@ -1,5 +1,5 @@
 """SQLite storage. Secret values are encrypted with AES-256-GCM."""
-import hashlib, os, secrets, sqlite3, time
+import hashlib, json, os, secrets, sqlite3, time
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -43,7 +43,8 @@ def check_copy(data: bytes, key: bytes) -> tuple[list[str], list[str]]:
 
 
 class Vault:
-    """Names starting with '_' are internal; 'item:NAME' entries are the user's secrets."""
+    """Names starting with '_' are internal; 'item:NAME' entries are the user's secrets, and 'rules:NAME' entries
+    say what may be done with an item that was added on the approval site."""
 
     def __init__(self, path: Path, key: bytes, readonly: bool = False):
         self._aes = AESGCM(key)
@@ -88,13 +89,25 @@ class Vault:
     def delete(self, item: str):
         self._forget(item)
         with self.db:
-            self.db.execute("DELETE FROM sealed WHERE name=?", (f"item:{item}",))
+            self.db.execute("DELETE FROM sealed WHERE name IN (?,?)", (f"item:{item}", f"rules:{item}"))
 
     def names(self) -> set[str]:
         return {r[0][5:] for r in self.db.execute("SELECT name FROM sealed WHERE name LIKE 'item:%'")}
 
     def values(self) -> dict[str, str]:
         return {n: self.get(n) for n in self.names()}
+
+    # Items added on the approval site
+    def set_rules(self, item: str, rules: dict):
+        self._seal(f"rules:{item}", json.dumps(rules).encode())
+
+    def rules(self) -> dict[str, dict]:
+        names = [r[0] for r in self.db.execute("SELECT name FROM sealed WHERE name LIKE 'rules:%' ORDER BY name")]
+        return {n[6:]: json.loads(self._open(n)) for n in names}
+
+    def forget_rules(self, item: str):
+        with self.db:
+            self.db.execute("DELETE FROM sealed WHERE name=?", (f"rules:{item}",))
 
     def internal(self, name: str, make) -> bytes:
         """An internal secret (such as the push signing key), created on first use."""

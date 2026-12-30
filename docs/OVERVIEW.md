@@ -105,6 +105,8 @@ first name only.
 
 ## Add your first secret
 
+For a single item, "Add an item" on the approval site is quicker. For several:
+
 1. Copy the items you want from [starter-policy.yaml](overview/starter-policy.yaml) into `/etc/trust-broker/policy.yaml`, and add
    them to the `items` of each agent that may use them. Skip this for agents with `["*"]`.
 2. Run `sudo trust-broker check-policy && sudo systemctl restart trust-broker`.

@@ -57,6 +57,7 @@ class Item:
     api: tuple[ApiRule, ...] = ()
     forms: tuple[FormRule, ...] = ()
     documents: bool = False
+    clients: tuple[str, ...] | None = None   # who may use an item added on the approval site; None: it is in the file
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,31 @@ def _api_rule(data, where: str) -> ApiRule:
     return ApiRule(host, tuple(methods), path, header, fmt, json_field, returns, sending)
 
 
+def _item(name, d, clients: tuple[str, ...] | None = None) -> Item:
+    where = f"items.{name}"
+    if not NAME.fullmatch(str(name)):
+        raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
+    _only(d, {"description", "tier", "derive", "api", "forms", "documents"}, where)
+    tier = _tier(d.get("tier"), where)
+    functions = {}
+    for fn, opts in (d.get("derive") or {}).items():
+        opts = _only(opts or {}, {"tier", "values"}, f"{where}.derive.{fn}")
+        if fn not in derive.FUNCTIONS:
+            raise PolicyError(f"{where}.derive.{fn}: choose from {', '.join(derive.FUNCTIONS)}")
+        if fn in derive.NEEDS_ARG and not (
+                isinstance(opts.get("values"), list) and opts["values"]
+                and all(type(v) is int for v in opts["values"])):
+            raise PolicyError(f"{where}.derive.{fn}: needs 'values', a list of whole numbers")
+        functions[fn] = {"tier": _tier(opts.get("tier", tier), f"{where}.derive.{fn}"),
+                         "values": opts.get("values")}
+    rules = tuple(_api_rule(r, f"{where}.api[{i}]") for i, r in enumerate(d.get("api") or []))
+    forms = tuple(_form_rule(r, f"{where}.forms[{i}]") for i, r in enumerate(d.get("forms") or []))
+    if type(d.get("documents", False)) is not bool:
+        raise PolicyError(f"{where}: documents is true or false")
+    return Item(name, str(d.get("description", "")), tier, functions, rules, forms,
+                d.get("documents", False), clients)
+
+
 class Policy:
     def __init__(self, data: dict):
         _only(data, {"clients", "items"}, "policy")
@@ -164,28 +190,7 @@ class Policy:
         self.clients: dict[str, Client] = {}
         self.web_client: str | None = None
         for name, d in (data.get("items") or {}).items():
-            where = f"items.{name}"
-            if not NAME.match(str(name)):
-                raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
-            _only(d, {"description", "tier", "derive", "api", "forms", "documents"}, where)
-            tier = _tier(d.get("tier"), where)
-            functions = {}
-            for fn, opts in (d.get("derive") or {}).items():
-                opts = _only(opts or {}, {"tier", "values"}, f"{where}.derive.{fn}")
-                if fn not in derive.FUNCTIONS:
-                    raise PolicyError(f"{where}.derive.{fn}: choose from {', '.join(derive.FUNCTIONS)}")
-                if fn in derive.NEEDS_ARG and not (
-                        isinstance(opts.get("values"), list) and opts["values"]
-                        and all(type(v) is int for v in opts["values"])):
-                    raise PolicyError(f"{where}.derive.{fn}: needs 'values', a list of whole numbers")
-                functions[fn] = {"tier": _tier(opts.get("tier", tier), f"{where}.derive.{fn}"),
-                                 "values": opts.get("values")}
-            rules = tuple(_api_rule(r, f"{where}.api[{i}]") for i, r in enumerate(d.get("api") or []))
-            forms = tuple(_form_rule(r, f"{where}.forms[{i}]") for i, r in enumerate(d.get("forms") or []))
-            if type(d.get("documents", False)) is not bool:
-                raise PolicyError(f"{where}: documents is true or false")
-            self.items[name] = Item(name, str(d.get("description", "")), tier, functions, rules, forms,
-                                    d.get("documents", False))
+            self.items[name] = _item(name, d)
         for name, d in (data.get("clients") or {}).items():
             where = f"clients.{name}"
             if not NAME.match(str(name)):
@@ -215,6 +220,18 @@ class Policy:
         except yaml.YAMLError as e:
             raise PolicyError(f"not valid YAML: {e}") from None
 
+    def add(self, name: str, data: dict, clients: list[str]):
+        """An item that the owner added on the approval site. The file always wins, and '*' in it does not cover these."""
+        if name in self.items:
+            raise PolicyError(f"there is already an item called {name}")
+        if not isinstance(clients, list) or any(not isinstance(c, str) for c in clients):
+            raise PolicyError("clients must be a list of names")
+        self.items[name] = _item(name, data, tuple(clients))
+
+    def remove_added(self, name: str):
+        if name in self.items and self.items[name].clients is not None:
+            del self.items[name]
+
     def client(self, name: str) -> Client:
         if name not in self.clients:
             raise Denied("this client is not in the policy")
@@ -222,7 +239,8 @@ class Policy:
 
     def visible(self, client: str) -> list[Item]:
         c = self.client(client)
-        return [i for i in self.items.values() if "*" in c.items or i.name in c.items]
+        return [i for i in self.items.values()
+                if (c.name in i.clients if i.clients is not None else "*" in c.items or i.name in c.items)]
 
     def evaluate(self, client: str, action: str, item: str, params: dict) -> Decision:
         c = self.client(client)

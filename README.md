@@ -28,6 +28,9 @@ sudo trust-broker client-add claude-code
 ./clients/connect.sh claude-code      # as yourself; asks for the token
 ```
 
+To add other items, such as an API key or a phone number, use **Add an item** under "Private items" on the approval site.
+It needs no change to the policy file.
+
 Run the `sudo` commands in your own terminal, not through an agent. On an iPhone, add the approval
 site to the Home Screen first, then turn on notifications there.
 

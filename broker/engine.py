@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from .actions import api, derive, document, form
 from .assessor import Assessor, Verdict
 from .audit import Audit
-from .policy import Decision, Denied, Policy
+from .policy import Decision, Denied, Policy, PolicyError
 from .redact import redact
 from .uploads import Uploads
 from .vault import Vault
@@ -82,6 +82,15 @@ class Engine:
         self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
         self.tasks: set[asyncio.Task] = set()
+        for name, rules in vault.rules().items():
+            if name in policy.items:   # now in the policy file: do not bring the old rules back if it is removed there
+                vault.forget_rules(name)
+                audit.write("added item replaced by the policy file", item=name)
+                continue
+            try:
+                policy.add(name, rules["item"], rules["clients"])
+            except PolicyError as e:   # its value stays, and can be deleted on the approval site
+                log.warning("added item %s is not usable: %s", name, e)
 
     # For agents
     def list_items(self, client: str) -> list[dict]:
@@ -178,6 +187,20 @@ class Engine:
         out["marks"] = [{**m, "item": fields[m["field"]]} for m in out["marks"]]
         return {**out, "unseen": [f for f in fields if f not in out["seen"]]}
 
+    def add_item(self, name: str, item: dict, clients: list[str], value: str):
+        self.policy.add(name, item, clients)
+        self.vault.set(name, value)
+        self.vault.set_rules(name, {"item": item, "clients": clients})
+
+    def delete_item(self, name: str):
+        """Deletes the value and, if the item was added on the approval site, the item itself."""
+        for r in self.requests.values():   # they were made under the old rules
+            if name in r.items and r.status in ("assessing", "waiting_for_owner"):
+                self._log(r, "cancelled: the value was deleted")
+                self._finish(r, "denied", {"note": "The owner deleted this item."})
+        self.vault.delete(name)
+        self.policy.remove_added(name)
+
     def deny(self, id: str):
         r = next((r for r in self.waiting() if r.id == id), None)
         if r is None:
@@ -240,6 +263,8 @@ class Engine:
                 {"client": r.client, "item": r.item, "item_description": description,
                  "tier": r.decision.tier, "action": r.action, "permitted_destination": r.decision.dest},
                 {"parameters": r.params, "reason": r.reason})
+            if r.finished:   # cancelled meanwhile
+                return
             step = next_step(r.decision.tier, r.decision.always_approve,
                              bool(r.decision.grant) and self.vault.granted(r.client, r.item, r.decision.grant), v.verdict)
             self._log(r, "reviewed", verdict=v.verdict, risk=v.risk, reasons=v.reasons, next=step,

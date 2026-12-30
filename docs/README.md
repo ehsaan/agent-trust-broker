@@ -48,6 +48,22 @@ The same without the menu: `agents release && sudo trust-broker update`
 - **Domains, ports, the model:** edit `/srv/trust-release/trust.conf`, then run `sudo trust-broker update`.
 - **A stored value:** on the approval site, under "Private items". It asks for your passkey.
 
+### Add an item, such as an API key or a phone number
+
+1. On the approval site, open "Add an item" under "Private items".
+2. Enter a name, a description and the value. Agents see the name and description, never the value.
+3. Choose when it asks you, which agents may use it, and what they may do. For an API key, click "Allow an API" and enter the
+   domain, path and header from the service's documentation. If you allow nothing, agents only see that the item exists.
+4. Save it with your passkey. It works at once, without a restart.
+
+- **Agents with `items: ["*"]`** are ticked beforehand, but only the agents you tick can use the item.
+- **An agent can only do what its `actions` in the policy file allow,** also with these items.
+- **To change what is allowed,** delete the item and add it again. "Replace value" changes only the value.
+- **For other options,** such as `age_over` or `json_field`, put the item in the policy file instead. If the file gets an item with
+  the same name, the file's rules replace the ones from the site.
+
+These items are in the vault, so a backup includes them.
+
 ### Add an agent
 
 1. Add it under `clients` with `trust-menu policy`, and restart the broker when asked.

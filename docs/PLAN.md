@@ -229,3 +229,7 @@ There is no button to turn it on.
 - **PDF forms from web chats.** Claude sends the form from its code sandbox to a one-time address. The sandbox's addresses are
   not published, so Caddy lets everyone use that one path while web access is on; the address itself is the permission.
   Otherwise the owner uploads the blank form on the approval site, and `list_documents` gives its name and fields. The rest is `fill_document` as before: approval, then a download for the owner only.
+
+- **Items can be added on the approval site,** not only in the policy file. The passkey covers the name, value, rules and agents
+  together. The rules are stored encrypted in the vault and checked by the same code as the file. `"*"` does not cover these items,
+  and the file wins if both have the same name. Deleting a value now also cancels the requests that wait for it.
