@@ -213,3 +213,36 @@ async def test_removing_a_passkey_ends_its_session(site, vault, engine):
 
 def test_lookalike_letters_are_shown():
     assert approvals.visible("p\u0430ypal \u041f\u0440\u0438\u0432\u0435\u0442 caf\u00e9") == "p\\u{430}ypal \u041f\u0440\u0438\u0432\u0435\u0442 caf\u00e9"
+
+
+async def test_failed_passkeys_are_in_the_history(site, vault, engine):
+    phone = Phone()
+    await post(site, "enroll/start", {"code": "wrong"}, 403)
+    await enroll(site, vault, phone)
+    site.headers["X-Forwarded-For"] = "6.6.6.6, 203.0.113.9"     # Caddy puts the real one last
+    for _ in range(30):
+        await login(site, Phone(), 403)                          # strangers
+    phone.flags = 0x01
+    await login(site, phone, 403)                                # still recorded after all those
+    phone.flags = 0x05
+    await login(site, phone)
+    events = engine.audit.recent()
+    assert [e["event"] for e in events].count("unknown passkey refused") == approvals.MAX_FAILED
+    assert [e["event"] for e in events[:2]] == ["signed in", "passkey refused"] and events[-1]["event"] == "wrong code for adding a passkey"
+    assert all(json.loads(e["detail"])["address"] == "203.0.113.9" for e in events[:20])
+    assert "not recorded" in events[2]["detail"] and phone.id.hex()[:12] in events[1]["detail"]
+
+
+async def test_older_history(site, vault, engine):
+    for n in range(250):
+        engine.audit.write("event", n=n)
+    assert (await site.get("/api/history?before=100")).status_code == 401
+    phone = Phone()
+    await enroll(site, vault, phone)
+    await login(site, phone)
+    seen = (await site.get("/api/state")).json()["history"]
+    while more := (await site.get(f"/api/history?before={seen[-1]['id']}")).json()["history"]:
+        seen += more
+    assert [e["id"] for e in seen] == list(range(252, 0, -1))
+    for bad in ("", "?before=x", "?before=-1", "?before=" + "9" * 30):
+        assert (await site.get("/api/history" + bad)).status_code == 400

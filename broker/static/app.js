@@ -110,6 +110,21 @@ function changed(name, value) {   // redraw only what changed, so typing and tic
   if (last[name] === text) return false;
   last[name] = text; return true;
 }
+let events = [];
+function showHistory() {
+  fill("history", events.map((h) => {
+    const card = el("div", undefined, "card");
+    card.append(el("h3", `${new Date(h.ts * 1000).toLocaleString()}: ${h.event}`),
+      el("div", [h.client, h.item, h.dest].filter(Boolean).join(" · ")));
+    if (h.detail && h.detail !== "{}") card.append(el("dd", h.detail, "agent"));
+    return card;
+  }), "Nothing yet.");
+  $("older").hidden = !events.length || events.at(-1).id <= 1;
+}
+$("older").onclick = () => attempt($("older"), async () => {
+  const more = (await call("history?before=" + events.at(-1).id)).history;
+  events.push(...more.filter((h) => h.id < events.at(-1).id)); showHistory();
+});
 let pushKey;
 async function refresh() {
   const s = await call("state");
@@ -143,13 +158,12 @@ async function refresh() {
     row.append(button("Revoke", "bad", async () => { await call("revoke", g); await refresh(); say("Revoked."); }));
     card.append(row); return card;
   }), "None.");
-  if (changed("history", s.history)) fill("history", s.history.map((h) => {
-    const card = el("div", undefined, "card");
-    card.append(el("h3", `${new Date(h.ts * 1000).toLocaleString()}: ${h.event}`),
-      el("div", [h.client, h.item, h.dest].filter(Boolean).join(" · ")));
-    if (h.detail && h.detail !== "{}") card.append(el("dd", h.detail, "agent"));
-    return card;
-  }), "Nothing yet.");
+  if (changed("history", s.history)) {
+    // Keep older events that were loaded, unless some in between are missing.
+    const oldest = s.history.at(-1)?.id;
+    events = events[0]?.id >= oldest - 1 ? [...s.history, ...events.filter((h) => h.id < oldest)] : s.history;
+    showHistory();
+  }
   const registration = await navigator.serviceWorker?.getRegistration();
   $("push").hidden = !("PushManager" in window) || !!(await registration?.pushManager.getSubscription());
 }

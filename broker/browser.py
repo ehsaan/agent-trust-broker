@@ -58,7 +58,7 @@ class Browser:
         if text is not None and len(text) > 5000:
             raise Denied("the text is too long")
         out = await self.engine.worker.call("act", id=session, op=op, ref=ref, text=text)
-        if out["had_secret"] and op != "snapshot":
+        if op != "snapshot":
             self.engine.audit.write(f"browser {op}", client, element=out["did"], now_at=out["url"],
                                     **({"text": text} if op == "type" else {}))
         return self._view(out)

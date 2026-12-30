@@ -210,6 +210,9 @@ There is no button to turn it on.
   the agent's token is replaced.
 - **API responses do not confirm guesses.** Stored values are hidden, and so is text the agent sent that could be a guess: 4 or
   more digits, or a sent value with a digit in it. Both look the same. Guesses without any digit, such as a name, still show.
+- **The history is fuller.** It also has item and form listings, uploads, all browser typing and clicks, failed passkeys and codes
+  with the visitor's address, and new notification devices. Events that agents or strangers can cause without end are recorded a
+  limited number of times per hour. The approval site can go back to the first event.
 - **`trust-broker update`** installs a copy that only root can change, after showing every difference. The source folder is
   writable by agents, and its scripts ran as root unseen.
 - **`trust-broker backup` and `check-backup`.** The check opens the copy with the recovery key, as a temporary user.

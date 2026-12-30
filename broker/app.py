@@ -1,4 +1,5 @@
 """The MCP server that agents connect to."""
+import hashlib
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -18,6 +19,7 @@ from .vault import Vault
 from .web import Tokens, auth
 from .worker import WorkerFailed
 
+MAX_RECORDED = 20   # uploads and the like, per client and hour
 WAIT = 25  # seconds a tool call waits before it returns a request ID to poll
 INSTRUCTIONS = """Use this server whenever a task needs the owner's private data (identity numbers, bank or card
 details, address, API tokens). It performs the action for you and never returns the full value.
@@ -95,6 +97,7 @@ def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
     async def list_items() -> list[dict]:
         """List the private items you may use, and what you may do with each. Never returns values."""
         try:
+            engine.audit.some(1, "items listed", client())
             return engine.list_items(client())
         except Denied as e:
             raise ToolError(f"Refused: {e}") from None
@@ -179,6 +182,7 @@ def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
             if "fill_document" not in engine.policy.client(client()).actions:
                 raise Denied("this client may not use documents")
             ticket = uploads.ticket(client(), name[:100])
+            engine.audit.some(MAX_RECORDED, "upload address given", client(), name=name[:100])
         except Denied as e:
             raise ToolError(f"Refused: {e}") from None
         return {"address": f"{str(get_http_request().base_url).rstrip('/')}/documents/{ticket}", "valid_minutes": 10}
@@ -197,9 +201,11 @@ def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
                 d = uploads.owned().get(document_id)
                 if d is None:
                     raise Denied("unknown or expired document; call list_documents without an ID")
+                engine.audit.some(MAX_RECORDED, "form fields read", client(), name=d["name"])
                 return {"document_id": document_id, "name": d["name"], "fields": d["fields"]}
         except Denied as e:
             raise ToolError(f"Refused: {e}") from None
+        engine.audit.some(1, "forms listed", client())
         return {"documents": [{"document_id": k, "name": d["name"], "fields": len(d["fields"])}
                               for k, d in uploads.owned().items()]}
 
@@ -219,6 +225,8 @@ def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
             found = await browser.inspect_pdf(bytes(data))
         except WorkerFailed as e:
             return JSONResponse({"error": str(e)}, 400)
+        engine.audit.some(MAX_RECORDED, "form received", ticket["client"], name=ticket["name"],
+                          sha256=hashlib.sha256(data).hexdigest()[:16])
         return JSONResponse({"document": uploads.add(ticket, bytes(data)), **found})
 
     @mcp.tool

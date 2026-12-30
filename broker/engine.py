@@ -81,7 +81,6 @@ class Engine:
         self.uploads = Uploads()               # blank forms
         self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
-        self.refusals: dict[str, deque] = defaultdict(deque)
         self.tasks: set[asyncio.Task] = set()
 
     # For agents
@@ -184,14 +183,7 @@ class Engine:
         self.audit.write(event, r.client, r.item, r.decision.dest, request=r.id, **detail)
 
     def refused(self, client: str, **detail):
-        """Record a refusal, but not without end: an agent could push everything else out of view."""
-        times, now = self.refusals[client], time.time()
-        while times and times[0] < now - 3600:
-            times.popleft()
-        if len(times) < MAX_REFUSED:
-            times.append(now)
-            self.audit.write("refused", client, **detail,
-                             **({"note": "more refusals in this hour are not recorded"} if len(times) == MAX_REFUSED else {}))
+        self.audit.some(MAX_REFUSED, "refused", client, **detail)
 
     def limit(self, client: str):
         times, now = self.recent[client], time.time()

@@ -72,5 +72,26 @@ async def test_owner_uses_the_page(site, vault, engine, monkeypatch):  # noqa: F
         assert url in await page.locator("#grants").inner_text() and "NaN" not in await page.locator("#grants").inner_text()
         await page.locator("#grants").get_by_role("button", name="Revoke").click()
         await says("Revoked")
-        assert not engine.vault.grants() and not errors
+        assert not engine.vault.grants()
+
+        # Older events stay on the page when new ones arrive.
+        for n in range(230):
+            engine.audit.write("event", n=n)
+        await page.evaluate("refresh()")
+        cards, total = page.locator("#history .card"), lambda: engine.audit.recent(1)[0]["id"]
+        assert await cards.count() == 100
+        await page.click("#older")
+        await page.wait_for_selector("#history .card:nth-child(200)")
+        engine.audit.write("newest")
+        await page.evaluate("refresh()")
+        assert await cards.count() == 201 and "newest" in await cards.first.inner_text()
+        while await page.locator("#older").is_visible():
+            before = await cards.count()
+            await page.click("#older")
+            await page.wait_for_selector(f"#history .card:nth-child({before + 1})")
+        assert await cards.count() == total()
+        for n in range(150):                       # more than one page at once: no hidden gap
+            engine.audit.write("event", n=n)
+        await page.evaluate("refresh()")
+        assert await cards.count() == 100 and await page.locator("#older").is_visible() and not errors
         await browser.close()

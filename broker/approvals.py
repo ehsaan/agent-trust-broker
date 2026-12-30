@@ -1,5 +1,5 @@
 """The owner's website: passkey sign-in, approvals, entering secrets, history."""
-import base64, hashlib, hmac, json, logging, re, secrets, time, unicodedata
+import base64, hashlib, hmac, ipaddress, json, logging, re, secrets, time, unicodedata
 from pathlib import Path
 
 import webauthn
@@ -29,6 +29,7 @@ COOKIE = "__Host-session"
 SESSION_SECONDS = 15 * 60
 CHALLENGE_SECONDS = 5 * 60
 MAX_BODY = 32 * 1024
+MAX_FAILED = 20      # failed passkeys and codes per hour that are recorded
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
                                "connect-src 'self'; manifest-src 'self'; worker-src 'self'; "
@@ -135,6 +136,13 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         if until < time.time() or vault.passkey(passkey) is None:   # removing a passkey ends its sessions
             raise Refused("sign in first", 401)
 
+    def address(http: Http) -> dict:
+        """Where a visitor comes from. Only Caddy can reach this site, and it puts the real address last."""
+        try:
+            return {"address": str(ipaddress.ip_address(http.headers.get("x-forwarded-for", "").split(",")[-1].strip()))}
+        except ValueError:
+            return {}
+
     async def raw_body(http: Http, limit: int) -> bytes:
         if http.headers.get("origin") != config.origin:
             raise Refused("wrong origin", 403)
@@ -167,7 +175,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             allow_credentials=[PublicKeyCredentialDescriptor(id=i) for i in vault.passkey_ids()],
             user_verification=UserVerificationRequirement.REQUIRED))
 
-    def check_passkey(credential, challenge: bytes) -> bytes:
+    def check_passkey(http: Http, purpose: str, credential, challenge: bytes) -> bytes:
+        id = None
         try:
             id = base64url_to_bytes(credential["rawId"])
             public_key, count = vault.passkey(id)
@@ -177,6 +186,10 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
                 credential_current_sign_count=count, require_user_verification=True)
         except Exception as e:
             log.warning("passkey refused: %s", type(e).__name__)
+            # Counted apart, so that strangers with made-up passkeys cannot hide a try with a real one.
+            known = id is not None and vault.passkey(id) is not None
+            audit.some(MAX_FAILED, "passkey refused" if known else "unknown passkey refused", purpose=purpose,
+                       **({"passkey": vault.passkey_label(id)} if known else {}), **address(http))
             raise Refused("the passkey was not accepted", 403) from None
         vault.used_passkey(id, done.new_sign_count)
         return id
@@ -186,6 +199,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         data = await body(http)
         code = text(data, "code").strip().lower()
         if not vault.enroll_code_valid(code):
+            audit.some(MAX_FAILED, "wrong code for adding a passkey", **address(http))
             raise Refused("the code is wrong or has expired", 403)
         options = webauthn.generate_registration_options(
             rp_id=config.approve_domain, rp_name="Trust broker", user_name="owner", user_id=b"owner",
@@ -209,7 +223,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         if not vault.use_enroll_code(code):
             raise Refused("the code has already been used", 403)
         vault.add_passkey(done.credential_id, done.credential_public_key, done.sign_count, label)
-        audit.write("passkey added", label=label)
+        audit.write("passkey added", label=label, **address(http))
         return {"ok": True}
 
     async def login_start(http):
@@ -219,9 +233,9 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
 
     async def login_finish(http):
         data = await body(http)
-        passkey = check_passkey(data.get("credential"), signins.check(data.get("id")))
+        passkey = check_passkey(http, "signing in", data.get("credential"), signins.check(data.get("id")))
         signins.use(data["id"])
-        audit.write("signed in", passkey=vault.passkey_label(passkey))
+        audit.write("signed in", passkey=vault.passkey_label(passkey), **address(http))
         now = time.time()
         for token in [t for t, (until, _) in sessions.items() if until < now]:
             del sessions[token]
@@ -256,6 +270,13 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
                       for k, d in engine.uploads.owned().items()],
             "web": engine.web.on if config.login_domain else None, "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
 
+    async def history(http):
+        signed_in(http)
+        before = http.query_params.get("before", "")
+        if not re.fullmatch("[0-9]{1,18}", before):
+            raise Refused("invalid request")
+        return visible({"history": audit.recent(before=int(before))})
+
     # Approving
     async def approve_start(http):
         signed_in(http)
@@ -272,7 +293,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         signed_in(http)
         data = await body(http)
         challenge, (id, hash, remember) = challenges.take("approve", data.get("id"))
-        passkey = check_passkey(data.get("credential"), challenge)
+        passkey = check_passkey(http, "approving", data.get("credential"), challenge)
         engine.approve(id, hash, remember, vault.passkey_label(passkey))
         return {"ok": True}
 
@@ -327,7 +348,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             name, value, digest = change(data, kind == "delete")
             if digest != approved:
                 raise Refused("this is not what the passkey was asked for", 403)
-            by = vault.passkey_label(check_passkey(data.get("credential"), challenge))
+            by = vault.passkey_label(check_passkey(http, "changing a value", data.get("credential"), challenge))
             if value is None:
                 vault.delete(name)
             else:
@@ -339,6 +360,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
     async def subscribe(http):
         signed_in(http)
         await push.subscribe((await body(http)).get("subscription"))
+        audit.write("notifications turned on", **address(http))
         push.notify()
         return {"ok": True}
 
@@ -372,6 +394,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         signed_in(http)
         if not engine.uploads.remove_owned(text(await body(http), "id")):
             raise Refused("this form has expired", 404)
+        audit.write("form deleted")
         return {"ok": True}
 
     def api(handler):
@@ -404,5 +427,6 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
     return Starlette(routes=[
         *(Route(path, file(*f)) for path, f in FILES.items()),
         Route("/api/state", api(state)),
+        Route("/api/history", api(history)),
         Route("/api/documents/{id}", api(download)),
         *(Route(f"/api/{path}", api(h), methods=["POST"]) for path, h in posts.items())])

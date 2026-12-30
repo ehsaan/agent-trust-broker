@@ -90,6 +90,9 @@ async def test_web_chat_fills_the_owners_form(site, http, vault, engine, worker)
 
     await post(site, "forms/delete", {"id": id})
     assert (await tool("list_documents"))["documents"] == []
+    events = [e["event"] for e in engine.audit.recent()]
+    assert events.count("forms listed") == 1      # asked twice; once an hour is enough
+    assert {"upload address given", "form received", "form fields read", "form deleted"} <= set(events)
 
 
 async def test_upload_checks(site, vault, engine, worker, monkeypatch):  # noqa: F811
