@@ -1,9 +1,10 @@
 """The approval page itself, in a real browser with a simulated passkey."""
-import os
+import io, os
 
 import pytest
 from conftest import REASON, SSN, settle
 from playwright.async_api import async_playwright
+from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, DecodedStreamObject, FloatObject, NameObject, NumberObject, TextStringObject
 from test_approvals import DOMAIN, LAST4, site  # noqa: F401
 from test_browser import FOUND
@@ -120,6 +121,23 @@ async def test_owner_uses_the_page(site, vault, engine, monkeypatch):  # noqa: F
             await page.locator("#waiting").screenshot(path=f"{folder}/preview.png")
         await page.get_by_role("button", name="Deny").click()
         await says("Denied")
+
+        # On a phone, the answer to an upload is visible next to the button, which is far down the page.
+        await page.set_viewport_size({"width": 390, "height": 500})
+        blank = PdfWriter()
+        blank.add_blank_page(100, 100)
+        blank.write(scan := io.BytesIO())
+        for name, data, answer in (("scan.pdf", scan.getvalue(), "it may be a scan"), ("tax form.pdf", make_pdf(), "Uploaded tax form.pdf")):
+            await page.set_input_files("#addform input", {"name": name, "mimeType": "application/pdf", "buffer": data})
+            await page.evaluate("document.querySelector('#addform button').scrollIntoView({ block: 'end' })")
+            await page.click("#addform button")
+            await says(answer)
+            assert await page.evaluate("scrollY") > 100
+            assert await page.evaluate("""(() => { const r = document.getElementById('message').getBoundingClientRect();
+                return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id; })()""") == "message"
+        if folder := os.environ.get("TRUST_SCREENSHOTS"):
+            await page.screenshot(path=f"{folder}/upload.png")
+        assert [f["name"] for f in engine.uploads.owned().values()] == ["tax form.pdf"]
 
         # Older events stay on the page when new ones arrive.
         for n in range(230):

@@ -24,7 +24,9 @@ dl { margin: 0; } dt { font-size: .85rem; opacity: .75; margin-top: .5rem; }
 dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 dd.agent { background: var(--soft); padding: .4rem .6rem; border-radius: 6px; font-family: ui-monospace, monospace; font-size: .9rem; }
 .high { color: var(--bad); font-weight: 600; }
-#message:empty { display: none; } #message { background: var(--soft); padding: .6rem; border-radius: 8px; }
+#message:empty { display: none; }
+#message { background: var(--soft); padding: .6rem; border-radius: 8px; border: 1px solid var(--accent);
+  position: sticky; top: .5rem; z-index: 2; }
 .paper { position: relative; } .paper img { display: block; width: 100%; border: 1px solid var(--line); background: #fff; }
 .mark { position: absolute; border: 2px solid #b3261e; background: #ffe08acc; color: #1b1f23; font-size: .75rem; line-height: 1.1;
   overflow: visible; white-space: nowrap; }
