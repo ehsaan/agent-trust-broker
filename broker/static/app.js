@@ -59,6 +59,7 @@ function requestCard(r) {
   add("Local review", `${r.review.verdict}${r.review.risk === null ? "" : `, risk ${r.review.risk} of 10`}. ${r.review.reasons}`);
   add("Expires", new Date(r.expires * 1000).toLocaleTimeString());
   card.append(list);
+  if (r.action === "fill_document" && r.params.document) card.append(formPreview(r));
   let remember;
   if (r.can_remember) {
     const label = el("label", undefined, "check");
@@ -76,6 +77,34 @@ function requestCard(r) {
     button("Deny", "bad", async () => { await call("deny", { request: r.id }); await refresh(); say("Denied."); }));
   card.append(row);
   return card;
+}
+
+// The form as the agent sent it, with its text filled in. Boxes show where private values will go.
+function formPreview(r) {
+  const box = el("div", undefined, "preview"), row = el("div", undefined, "row"), state = el("p", "Loading the form...");
+  const paper = el("div", undefined, "paper"), note = el("p", undefined, "high");
+  const load = async (page) => {
+    try {
+      const p = await call(`preview/${encodeURIComponent(r.id)}?page=${page || ""}`), image = el("img");
+      image.alt = `Page ${p.page} of the form`;
+      image.src = `/api/preview/${encodeURIComponent(r.id)}/${p.page}`;
+      paper.replaceChildren(image, ...p.marks.map((m) => {
+        const mark = el("div", `your ${m.item}`, "mark");
+        for (const [side, size] of [["left", m.x], ["top", m.y], ["width", m.w], ["height", m.h]]) mark.style[side] = `${size * 100}%`;
+        return mark;
+      }));
+      state.textContent = `Page ${p.page} of ${p.pages}. ` + (p.private_pages.length
+        ? `Your private values go on page ${p.private_pages.join(", ")}, in the marked places.` : "");
+      note.textContent = p.unseen.length ? `Not visible on any page: ${p.unseen.map((f) => JSON.stringify(f)).join(", ")}. `
+        + "A hidden field can be a trick. Deny this if you did not expect it." : "";
+      const turn = (label, n) => { const b = button(label, "quiet", () => load(n)); b.disabled = n < 1 || n > p.pages; return b; };
+      row.replaceChildren(...(p.pages > 1 ? [turn("Previous page", p.page - 1), turn("Next page", p.page + 1)] : []));
+    } catch (e) {
+      paper.replaceChildren(); state.textContent = "";
+      note.textContent = `The form cannot be shown: ${e.message}. Approve only if you know this form.`;
+    }
+  };
+  box.append(state, note, paper, row); load(); return box;
 }
 
 function itemCard(i) {

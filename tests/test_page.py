@@ -1,11 +1,35 @@
 """The approval page itself, in a real browser with a simulated passkey."""
+import os
+
 import pytest
 from conftest import REASON, SSN, settle
 from playwright.async_api import async_playwright
+from pypdf.generic import ArrayObject, DecodedStreamObject, FloatObject, NameObject, NumberObject, TextStringObject
 from test_approvals import DOMAIN, LAST4, site  # noqa: F401
 from test_browser import FOUND
+from test_documents import N, make_pdf
+from test_preview import FakeWorker, edit
 
 from broker import engine as engine_module
+
+
+
+def demo_form():
+    def change(w):
+        page, form = w.pages[0], w._root_object["/AcroForm"]
+        font = form["/DR"]["/Font"].raw_get("/Helv")
+        page[NameObject("/Resources")] = N(Font=N(Helv=font))
+        text = DecodedStreamObject()
+        text.set_data(b"BT /Helv 16 Tf 50 360 Td (Tax form) Tj /Helv 9 Tf 0 -36 Td (Social security number) Tj 0 -50 Td (Year) Tj ET "
+                      b"50 300 200 20 re 50 250 200 20 re S")
+        page[NameObject("/Contents")] = w._add_object(text)
+        spy = w._add_object(N(Type=NameObject("/Annot"), Subtype=NameObject("/Widget"), T=TextStringObject("spy"), FT=NameObject("/Tx"),
+                              F=NumberObject(2), Rect=ArrayObject(map(FloatObject, (50, 100, 250, 120))), DA=TextStringObject("/Helv 12 Tf 0 g")))
+        page["/Annots"].append(spy)
+        form["/Fields"].append(spy)
+        w.add_blank_page(400, 400)
+    return edit(make_pdf(), change)
+
 
 pytestmark = pytest.mark.skipif(not FOUND, reason="no browser installed")
 
@@ -73,6 +97,29 @@ async def test_owner_uses_the_page(site, vault, engine, monkeypatch):  # noqa: F
         await page.locator("#grants").get_by_role("button", name="Revoke").click()
         await says("Revoked")
         assert not engine.vault.grants()
+
+        # A form is shown before it is approved, with a mark where the private value goes.
+        engine.worker = FakeWorker()
+        engine.submit("claude", "fill_document", ["ssn"], {"document": "tax form.pdf"}, REASON, {
+            "name": "a.pdf", "pdf": demo_form(), "fields": {"ssn": "ssn", "spy": "ssn"}, "text": {"year": "2026"}})
+        await settle(engine)
+        await page.evaluate("refresh()")
+        await page.locator(".paper img").wait_for()
+        await page.wait_for_selector(".mark")
+        paper, mark = await page.locator(".paper").bounding_box(), await page.locator(".mark").bounding_box()
+        assert abs((mark["y"] - paper["y"]) / paper["height"] - .2) < .02 and await page.locator(".mark").inner_text() == "your ssn"
+        assert await page.evaluate("document.querySelector('.paper img').naturalWidth") == 1200
+        assert "Not visible on any page: \"spy\"" in await page.locator(".preview").inner_text()
+        await page.get_by_role("button", name="Next page").click()
+        await page.wait_for_function("() => document.querySelector('.preview').textContent.includes('Page 2 of 2')")
+        assert await page.locator(".mark").count() == 0
+        await page.get_by_role("button", name="Previous page").click()
+        await page.wait_for_selector(".mark")
+        if folder := os.environ.get("TRUST_SCREENSHOTS"):
+            await page.set_viewport_size({"width": 420, "height": 900})
+            await page.locator("#waiting").screenshot(path=f"{folder}/preview.png")
+        await page.get_by_role("button", name="Deny").click()
+        await says("Denied")
 
         # Older events stay on the page when new ones arrive.
         for n in range(230):

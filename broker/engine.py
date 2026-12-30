@@ -3,7 +3,7 @@
 Requests live in memory only. A restart drops them, so nothing is ever approved by accident
 and results are never written to disk.
 """
-import asyncio, hashlib, json, logging, secrets, time
+import asyncio, base64, hashlib, json, logging, secrets, time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
@@ -165,6 +165,18 @@ class Engine:
             self.vault.grant(r.client, r.item, r.decision.grant)
         self._log(r, "approved", remember=remember, passkey=by)
         self._spawn(self._run(r))
+
+    async def preview(self, id: str, page: int | None) -> dict:
+        """A page of the form in a waiting request, from the same bytes that will be filled in. No private value is used."""
+        r = next((r for r in self.waiting() if r.id == id and "pdf" in r.context), None)
+        if r is None:
+            raise Denied("this request is no longer waiting")
+        out = await self.worker.call("pdf/preview", pdf=base64.b64encode(r.context["pdf"]).decode(), page=page,
+                                     values=r.context["text"], secret=list(r.context["fields"]))
+        png, fields = base64.b64decode(out.pop("png")), r.context["fields"]
+        r.context["drawn"] = {**dict(list(r.context.get("drawn", {}).items())[-4:]), out["page"]: png}
+        out["marks"] = [{**m, "item": fields[m["field"]]} for m in out["marks"]]
+        return {**out, "unseen": [f for f in fields if f not in out["seen"]]}
 
     def deny(self, id: str):
         r = next((r for r in self.waiting() if r.id == id), None)

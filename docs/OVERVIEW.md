@@ -45,7 +45,7 @@ The items must be in your policy and stored on the approval site. The web form a
 | Use case | Ask your agent | What happens | The agent gets |
 |---|---|---|---|
 | 📞 Support call | "Get the last 4 digits of my SSN for a support call." | You approve on your phone | "6789" |
-| 📄 PDF form in a web chat | "Fill in the attached form with my name and address. The year is 2026." | You see which item goes in which field, approve, and download the result | "completed" |
+| 📄 PDF form in a web chat | "Fill in the attached form with my name and address. The year is 2026." | You see the form with the places marked, approve, and download the result | "completed" |
 | 🎂 Age check | "Am I old enough for this offer? It is 21 and over." | The broker compares the stored date of birth | yes or no |
 | 🚚 Country rules | "Do EU consumer rights apply to me? Check with the trust broker." | The address itself is not shown | yes or no |
 | ✉️ Letter with bank details | "Write to my landlord asking for my deposit back, with my IBAN filled in by the trust broker." | The agent writes the letter with a placeholder. You download the finished text | "completed" |

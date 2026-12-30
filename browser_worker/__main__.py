@@ -41,7 +41,8 @@ def create(browser: Browser) -> Starlette:
         return run
 
     paths = {"open": browser.open, "act": browser.act, "describe": browser.describe, "fill": browser.fill,
-             "close": close, "health": health, "pdf/inspect": job("inspect"), "pdf/fill": job("fill")}
+             "close": close, "health": health, "pdf/inspect": job("inspect"), "pdf/fill": job("fill"),
+             "pdf/preview": job("preview")}
     return Starlette(routes=[Route(f"/{p}", handler(f), methods=["POST"]) for p, f in paths.items()])
 
 

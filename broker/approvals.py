@@ -297,6 +297,24 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         engine.approve(id, hash, remember, vault.passkey_label(passkey))
         return {"ok": True}
 
+    async def preview(http):
+        signed_in(http)
+        page = http.query_params.get("page", "")
+        if not re.fullmatch("[0-9]{0,5}", page):
+            raise Refused("invalid request")
+        try:
+            return visible(await engine.preview(http.path_params["id"], int(page or 0) or None))
+        except WorkerFailed as e:
+            raise Refused(str(e)) from None
+
+    async def drawing(http):
+        signed_in(http)
+        r = next((r for r in engine.waiting() if r.id == http.path_params["id"]), None)
+        png = r and r.context.get("drawn", {}).get(http.path_params["page"])
+        if not png or not png.startswith(b"\x89PNG"):
+            raise Refused("this page is not ready", 404)
+        return Response(png, media_type="image/png")
+
     async def deny(http):
         signed_in(http)
         engine.deny(text(await body(http), "request"))
@@ -429,4 +447,6 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         Route("/api/state", api(state)),
         Route("/api/history", api(history)),
         Route("/api/documents/{id}", api(download)),
+        Route("/api/preview/{id}", api(preview)),
+        Route("/api/preview/{id}/{page:int}", api(drawing)),
         *(Route(f"/api/{path}", api(h), methods=["POST"]) for path, h in posts.items())])

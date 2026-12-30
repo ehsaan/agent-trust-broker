@@ -4,6 +4,7 @@ import asyncio, base64, io, json, resource, sys
 from pathlib import Path
 
 from .fit import DoesNotFit, fit
+from .preview import draw
 from .sessions import WorkerError
 
 APP = Path(__file__).parent.parent
@@ -32,12 +33,11 @@ def _fields(reader) -> dict:
     return {n: f for n, f in found.items() if f.get("/FT") in ("/Tx", "/Btn", "/Ch") and not int(f.get("/Ff", 0) or 0) & 65536}
 
 
-def _max_lengths(reader) -> dict[str, int]:
-    """Field name -> its length limit, which may be set on a parent field."""
-    out = {}
-    for page in reader.pages:
+def _boxes(reader):
+    """Every place on a page where a field is shown: page number, field name, its length limit, and the annotation."""
+    for number, page in enumerate(reader.pages, 1):
         for note in page.get("/Annots") or []:
-            node, names, limit = note.get_object(), [], None
+            node, names, limit = note.get_object(), [], None      # the limit may be set on a parent field
             for _ in range(50):   # a hostile file could have a loop
                 if "/T" in node:
                     names.append(str(node["/T"]))
@@ -45,8 +45,16 @@ def _max_lengths(reader) -> dict[str, int]:
                 if "/Parent" not in node:
                     break
                 node = node["/Parent"].get_object()
-            if limit is not None:
-                out[".".join(reversed(names))] = int(limit)
+            yield number, ".".join(reversed(names)), limit, note.get_object()
+
+
+def _places(reader, secret: list[str]) -> list[dict]:
+    out = []
+    for number, name, _, note in _boxes(reader):
+        if name in secret:
+            box = [float(v) for v in note.get("/Rect", [])]
+            hidden = int(note.get("/F", 0) or 0) & 34 or len(box) != 4     # 2: hidden, 32: not on screen
+            out.append({"field": name, "page": number, "box": None if hidden else box})
     return out
 
 
@@ -96,7 +104,7 @@ def _clean(writer):
 def fill(data: bytes, values: dict[str, str], secret: list[str]) -> bytes:
     from pypdf import PdfWriter
     reader = _read(data)
-    known, limits, ready = _fields(reader), _max_lengths(reader), {}
+    known, limits, ready = _fields(reader), {n: int(limit) for _, n, limit, _ in _boxes(reader) if limit is not None}, {}
     for name, value in values.items():
         f = known.get(name)
         if f is None:
@@ -133,6 +141,9 @@ def main():
         data = base64.b64decode(job["pdf"])
         if job["op"] == "inspect":
             out = inspect(data)
+        elif job["op"] == "preview":      # with the agent's text filled in, and the places of private values marked
+            blank = fill(data, job["values"], [])
+            out = draw(blank, _places(_read(blank), job["secret"]), job["page"])
         else:
             out = {"pdf": base64.b64encode(fill(data, job["values"], job["secret"])).decode()}
     except BadPdf as e:
