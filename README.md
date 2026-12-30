@@ -4,13 +4,14 @@ Lets AI agents use your private data (SSN, bank details, address, API tokens) wi
 An agent asks for an action. Fixed rules check it, a local model reviews it, you approve risky
 requests with a passkey on your phone, and the agent gets only the result.
 
-The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **Phases 1 to 3 are built:**
+The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **All four phases are built:**
 
 - `derive`: fixed questions, such as "last 4 digits"
 - `api_call`: HTTPS requests in which the broker adds a token
 - `browser_*`: web forms, in the broker's own browser. You approve the page, the fields and the other contents of the form
 - `fill_document`: PDF forms and text. You download the result from the approval site; the agent never gets it
 - The approval site, and setup for Claude Code, Gemini CLI and agents on other machines in your network
+- Web access for Claude on the web and in the app, off by default
 
 ## Install
 
@@ -61,6 +62,32 @@ To cut off a machine, run `sudo trust-broker client-remove NAME`.
 If a machine in your network gets no answer, your router may show its public address to Caddy. Add that address to
 `MCP_ALLOW`. Some routers instead show their own address for traffic from the internet; then only the token keeps others out.
 
+## Web access: Claude on the web and in the app
+
+Off by default, because it is the only part that agents reach over the internet. To set it up:
+
+1. Create a DNS record for `LOGIN_DOMAIN` that points to this machine's public address.
+2. In `trust.conf`, set `WEB_ACCESS="yes"`. In `/etc/trust-broker/policy.yaml`, add a client with `web: true`.
+3. Run `sudo ./setup-trust.sh`. It installs [Pocket ID](https://pocket-id.org) for the login, and at the end of step 6
+   shows the URL, client ID and secret to enter in Claude under Settings > Connectors > Add custom connector.
+4. Run `sudo trust-broker web login-link`, open the link and add a passkey. Then click Connect in Claude.
+   If you missed the values of step 3, `sudo trust-broker web new-secret` shows them with a new secret.
+
+| Command | Purpose |
+|---|---|
+| `sudo trust-broker web off` | Turn it off at once: the broker refuses web logins, Caddy closes, Pocket ID stops. Remembered after a restart or update |
+| `sudo trust-broker web on` | Turn it on again |
+| `sudo trust-broker web status` | Check each part |
+| `sudo trust-broker web login-link` | Add a login passkey, or replace a lost one |
+| `sudo trust-broker web new-secret` | Replace the connector's secret |
+
+The approval site also has a **Turn off web access** button, for when you are away. It can only turn it off.
+
+Who can reach what: `LOGIN_DOMAIN` is open to everyone, but its admin pages only to your network. `MCP_DOMAIN` answers only
+your network and the addresses in `WEB_ALLOW`, which are Anthropic's. All Claude users share those addresses, so the login
+is what identifies you. Tokens for local agents are refused from the internet. You approve every web request with your passkey.
+Web chats cannot send PDF files; text documents work.
+
 ## Commands
 
 | Command | Purpose |
@@ -72,7 +99,7 @@ If a machine in your network gets no answer, your router may show its public add
 | `sudo trust-broker scan FOLDER` | List files that contain a stored value. Does not look inside PDF, Office or zip files |
 | `sudo ./setup-trust.sh --repin-model` | Trust the model again after updating it in Ollama |
 | `sudo ./update-trust.sh` / `uninstall-trust.sh` | Update with rollback, or remove |
-| `journalctl -u trust-broker -u trust-worker -e` | Log |
+| `journalctl -u trust-broker -u trust-worker -u trust-login -e` | Log |
 
 Restarting the broker drops waiting requests and filled documents, and signs you out of the approval site.
 
@@ -113,6 +140,9 @@ python3 -m venv .venv
 .venv/bin/python -m pytest            # offline tests
 .venv/bin/python -m pytest -m live -s # the real local model
 ```
+
+The installer pins Pocket ID in the same way: `LOGIN_VERSION` and `LOGIN_SHA256`, from its GitHub releases. It is open to
+the internet, so follow its [releases](https://github.com/pocket-id/pocket-id/releases) while web access is on.
 
 The installer pins the browser. To update it, change `playwright` in `requirements.in`, get the version from
 `playwright install --dry-run chromium-headless-shell`, and change `BROWSER_VERSION` and `BROWSER_SHA256` in

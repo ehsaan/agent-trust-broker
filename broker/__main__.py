@@ -23,6 +23,7 @@ async def serve(cfg: config.Config):
     from .audit import Audit
     from .engine import Engine
     from .push import Push
+    from .web import WebAccess
     from .worker import Worker
 
     sockets = systemd_sockets()
@@ -33,8 +34,9 @@ async def serve(cfg: config.Config):
     worker = Worker(cfg.worker_socket)
     engine = Engine(vault, Policy.load(cfg.policy_file),
                     Assessor(cfg.ollama_url, cfg.model, cfg.model_digest, cfg.model_timeout),
-                    audit, cfg.approval_minutes, push.notify, worker)
-    sites = {"mcp": app.site(vault, engine, cfg.mcp_domain), "approve": approvals.create(cfg, vault, engine, audit, push)}
+                    audit, cfg.approval_minutes, push.notify, worker,
+                    WebAccess(cfg.web_file, cfg.state_dir / "web-off"))
+    sites = {"mcp": app.site(vault, engine, cfg), "approve": approvals.create(cfg, vault, engine, audit, push)}
     servers = {n: uvicorn.Server(uvicorn.Config(a, log_level="warning", access_log=False, server_header=False,
                                                 timeout_graceful_shutdown=3)) for n, a in sites.items()}
     audit.write("broker started")
@@ -116,6 +118,8 @@ def main() -> int:
         elif a.cmd == "client-add":
             if a.name not in policy.clients:
                 raise PolicyError(f"add {a.name} to the clients section of {cfg.policy_file} first")
+            if policy.clients[a.name].web:
+                raise PolicyError(f"{a.name} signs in on the web and has no token; see: sudo trust-broker web status")
             print(vault.add_client(a.name))
         elif a.cmd == "client-remove":
             print("removed" if vault.remove_client(a.name) else "no such agent")

@@ -12,6 +12,7 @@ from .assessor import Assessor, Verdict
 from .audit import Audit
 from .policy import Decision, Denied, Policy
 from .vault import Vault
+from .web import WebAccess
 from .worker import Worker, WorkerFailed
 
 log = logging.getLogger("trust.engine")
@@ -67,11 +68,12 @@ class Request:
 
 class Engine:
     def __init__(self, vault: Vault, policy: Policy, assessor: Assessor, audit: Audit,
-                 approval_minutes: float = 10, notify=None, worker: Worker | None = None):
+                 approval_minutes: float = 10, notify=None, worker: Worker | None = None,
+                 web: WebAccess | None = None):
         self.vault, self.policy, self.assessor, self.audit = vault, policy, assessor, audit
         self.approval_seconds = approval_minutes * 60
         self.notify = notify or (lambda: None)
-        self.worker = worker
+        self.worker, self.web = worker, web
         self.requests: dict[str, Request] = {}
         self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
@@ -187,8 +189,12 @@ class Engine:
 
     def sweep(self):
         now = time.time()
+        web_client = self.policy.web_client if not (self.web and self.web.on) else None
         for r in list(self.requests.values()):
-            if r.status == "waiting_for_owner" and now > r.expires:
+            if r.status == "waiting_for_owner" and r.client == web_client:
+                self._log(r, "cancelled: web access is off")
+                self._finish(r, "denied", {"note": "Web access was turned off."})
+            elif r.status == "waiting_for_owner" and now > r.expires:
                 self._log(r, "expired")
                 self._finish(r, "expired", {"note": "The owner did not respond in time."})
             elif r.finished and now > r.finished + KEEP_SECONDS:

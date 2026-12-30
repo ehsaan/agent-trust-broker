@@ -25,6 +25,10 @@ CRED=$ETC/master-key.cred
 SOCK=/run/trust-approve.sock
 WEB_USER="user-trust-web"          # runs the browser; cannot read the vault
 WORKER_SOCK=/run/trust-worker.sock
+LOGIN_USER="user-trust-login"        # runs Pocket ID; only with WEB_ACCESS="yes"
+LOGIN_VERSION=3.5.0
+LOGIN_SHA256=dc4663edb8b1978b8a3fabc4b2fc9b0ad0e92018dd38535731960a12dd94d126
+LOGIN_URL=https://github.com/pocket-id/pocket-id/releases/download/v$LOGIN_VERSION/pocket-id_linux_amd64
 # Chromium for Playwright (see requirements.in). Change all three together; see README, Development.
 BROWSER_VERSION=161.0.8219.4
 BROWSER_SHA256=5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430
@@ -72,16 +76,16 @@ for arg in "$@"; do
     esac
 done
 
-# shellcheck disable=SC2034  # LOGIN_DOMAIN is for a later phase
 APPROVE_DOMAIN="" MCP_DOMAIN="" LOGIN_DOMAIN="" TRUST_USER="" MCP_PORT="" OLLAMA_URL="" MODEL=""
 MODEL_TIMEOUT="" APPROVAL_MINUTES="" MCP_ALLOW="private_ranges"
+WEB_ACCESS="no" WEB_ALLOW="160.79.104.0/21 153.61.216.0/21"
 [[ -f $SRC/trust.conf ]] || die "Copy trust.conf.example to trust.conf and edit it first."
 # Read, not sourced: trust.conf is writable by your account, and this runs as root.
 while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
     [[ $line =~ ^([A-Z_]+)=\"([^\"\$\`\\]*)\"[[:space:]]*(#.*)?$ ]] || die "trust.conf: cannot read this line: $line"
     case ${BASH_REMATCH[1]} in
-        APPROVE_DOMAIN|MCP_DOMAIN|LOGIN_DOMAIN|TRUST_USER|MCP_PORT|OLLAMA_URL|MODEL|MODEL_TIMEOUT|APPROVAL_MINUTES|MCP_ALLOW)
+        APPROVE_DOMAIN|MCP_DOMAIN|LOGIN_DOMAIN|TRUST_USER|MCP_PORT|OLLAMA_URL|MODEL|MODEL_TIMEOUT|APPROVAL_MINUTES|MCP_ALLOW|WEB_ACCESS|WEB_ALLOW)
             printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}" ;;
         *) die "trust.conf: unknown setting ${BASH_REMATCH[1]}" ;;
     esac
@@ -91,8 +95,15 @@ domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 [[ $APPROVE_DOMAIN =~ $domain_re ]] || die "APPROVE_DOMAIN is not a valid domain name."
 [[ -z $MCP_DOMAIN || $MCP_DOMAIN =~ $domain_re && $MCP_DOMAIN != "$APPROVE_DOMAIN" ]] \
     || die "MCP_DOMAIN must be a domain name other than APPROVE_DOMAIN, or empty."
-[[ $MCP_ALLOW =~ ^(private_ranges|[0-9a-f.:/]+)(\ (private_ranges|[0-9a-f.:/]+))*$ ]] \
-    || die "MCP_ALLOW must be private_ranges and/or IP addresses, separated by spaces."
+ranges_re='^(private_ranges|[0-9a-f.:/]+)( (private_ranges|[0-9a-f.:/]+))*$'
+[[ $MCP_ALLOW =~ $ranges_re && $WEB_ALLOW =~ $ranges_re ]] \
+    || die "MCP_ALLOW and WEB_ALLOW must be private_ranges and/or IP addresses, separated by spaces."
+[[ $WEB_ACCESS =~ ^(yes|no)$ ]] || die 'WEB_ACCESS must be "yes" or "no".'
+if [[ $WEB_ACCESS == yes ]]; then
+    [[ -n $MCP_DOMAIN ]] || die "WEB_ACCESS needs MCP_DOMAIN."
+    [[ $LOGIN_DOMAIN =~ $domain_re && $LOGIN_DOMAIN != "$MCP_DOMAIN" && $LOGIN_DOMAIN != "$APPROVE_DOMAIN" ]] \
+        || die "WEB_ACCESS needs a LOGIN_DOMAIN that differs from the other two."
+fi
 [[ $TRUST_USER =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "TRUST_USER is not a valid user name."
 [[ $MCP_PORT =~ ^[0-9]+$ ]] && (( MCP_PORT >= 1024 && MCP_PORT <= 65535 )) || die "MCP_PORT must be 1024 to 65535."
 [[ $OLLAMA_URL =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ ]] || die "OLLAMA_URL must be on this machine."
@@ -116,7 +127,10 @@ fi
 step "2/7 System users"
 
 [[ $TRUST_USER != "$WEB_USER" ]] || die "TRUST_USER cannot be $WEB_USER: the browser needs its own user."
-for user in "$TRUST_USER" "$WEB_USER"; do
+[[ $TRUST_USER != "$LOGIN_USER" ]] || die "TRUST_USER cannot be $LOGIN_USER: Pocket ID needs its own user."
+users=("$TRUST_USER" "$WEB_USER")
+[[ $WEB_ACCESS != yes ]] || users+=("$LOGIN_USER")
+for user in "${users[@]}"; do
     if id "$user" >/dev/null 2>&1; then
         (( $(id -u "$user") != 0 && $(id -u "$user") < 1000 )) || die "$user exists and is not a system user."
         [[ $(id -Gn "$user") == "$user" ]] || die "$user is in extra groups: $(id -Gn "$user")"
@@ -134,7 +148,7 @@ step "3/7 Program"
 install -d -m 755 "$APP"
 rm -rf "$APP/new"
 install -d -m 755 "$APP/new"
-( cd "$SRC" && find broker browser_worker clients -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
+( cd "$SRC" && find broker browser_worker clients web -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
 install -m 644 "$SRC/requirements.txt" "$APP/new/requirements.txt"
 
 if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP/requirements.txt"; then
@@ -167,8 +181,20 @@ fi
 if missing=$(ldd "$APP/browser/chrome-headless-shell" | grep "not found"); then
     warn "The browser needs system libraries that are not installed:"$'\n'"$missing"
 fi
-rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients"
-mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/requirements.txt" "$APP/"
+if [[ $WEB_ACCESS == yes && $(cat "$APP/pocket-id/VERSION" 2>/dev/null) != "$LOGIN_VERSION $LOGIN_SHA256" ]]; then
+    rm -rf "$APP/pocket-id.new"
+    install -d -m 755 "$APP/pocket-id.new"
+    curl -fsSL --max-time 600 -o "$APP/pocket-id.new/pocket-id" "$LOGIN_URL" || die "Could not download Pocket ID."
+    sha256sum --quiet -c <<< "$LOGIN_SHA256  $APP/pocket-id.new/pocket-id" >/dev/null 2>&1 \
+        || { rm -rf "$APP/pocket-id.new"; die "The Pocket ID download does not match its expected hash. Nothing was changed."; }
+    chmod 755 "$APP/pocket-id.new/pocket-id"
+    echo "$LOGIN_VERSION $LOGIN_SHA256" > "$APP/pocket-id.new/VERSION"
+    rm -rf "$APP/pocket-id"
+    mv "$APP/pocket-id.new" "$APP/pocket-id"
+fi
+rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients" "$APP/web"
+mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/web" "$APP/new/requirements.txt" "$APP/"
+chmod 755 "$APP/web/web-access.sh"
 rm -rf "$APP/new"
 ( cd "$APP" && venv/bin/python -m compileall -q broker browser_worker )
 ok "installed in $APP, with browser $BROWSER_VERSION"
@@ -206,7 +232,13 @@ MODEL=$MODEL
 MODEL_DIGEST=$DIGEST
 MODEL_TIMEOUT=$MODEL_TIMEOUT
 APPROVAL_MINUTES=$APPROVAL_MINUTES
+TRUST_USER=$TRUST_USER
 MCP_DOMAIN=$MCP_DOMAIN
+MCP_PORT=$MCP_PORT
+MCP_ALLOW=$MCP_ALLOW
+LOGIN_DOMAIN=$LOGIN_DOMAIN
+WEB_ACCESS=$WEB_ACCESS
+WEB_ALLOW=$WEB_ALLOW
 EOF
 
 seal_key() {   # reads the key on stdin; no PCRs, so firmware updates do not lock the vault
@@ -229,6 +261,36 @@ elif [[ ! -e $CRED ]]; then
 fi
 [[ $(systemd-creds decrypt --name=master-key "$CRED" - | wc -c) == 64 ]] || die "The TPM could not unseal the master key."
 ok "master key is sealed to this machine's TPM"
+
+if [[ $WEB_ACCESS == yes ]]; then
+    if [[ ! -e $ETC/login-key.cred ]]; then
+        # Without its key, old Pocket ID data cannot be read. Nothing in it is hard to replace.
+        [[ ! -d /var/lib/trust-login ]] || mv /var/lib/trust-login "/var/lib/trust-login.old.$(date +%Y%m%d-%H%M%S)"
+        python3 -c 'import secrets; print(secrets.token_hex(32), end="")' \
+            | ( umask 077; systemd-creds encrypt --with-key=host+tpm2 --tpm2-pcrs= --name=login-key - "$ETC/login-key.cred" )
+    fi
+    write_file "$ETC/login.env" 644 <<EOF
+APP_URL=https://$LOGIN_DOMAIN
+APP_NAME="Trust broker login"
+DB_CONNECTION_STRING=/var/lib/trust-login/data
+UPLOAD_PATH=/var/lib/trust-login/uploads
+CACHE_PATH=/var/lib/trust-login/cache
+TRUSTED_PLATFORM=X-Real-IP
+ENABLED_FEATURES='["apis"]'
+ALLOW_USER_SIGNUPS=disabled
+REQUIRE_USER_EMAIL=false
+DEVICE_LOGIN_ENABLED=false
+SESSION_DURATION=60
+WEBAUTHN_USER_VERIFICATION=required
+ANALYTICS_DISABLED=true
+VERSION_CHECK_DISABLED=true
+ICON_LIBRARY_URL=disabled
+FIDO_MDS_URL=disabled
+FIDO_CMDS_URL=disabled
+LOG_LEVEL=warn
+EOF
+    ok "Pocket ID is configured for https://$LOGIN_DOMAIN"
+fi
 
 ################################# 5. Service ###################################
 
@@ -388,11 +450,99 @@ Service=trust-broker.service
 WantedBy=sockets.target
 EOF
 
+if [[ $WEB_ACCESS == yes ]]; then
+    write_file /etc/systemd/system/trust-login.socket 644 <<EOF
+[Unit]
+Description=Trust broker, login for web access (only for Caddy and the broker)
+
+[Socket]
+ListenStream=/run/trust-login.sock
+SocketUser=$TRUST_USER
+SocketGroup=caddy
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target
+EOF
+    write_file /etc/systemd/system/trust-login.service 644 <<EOF
+[Unit]
+Description=Trust broker, login for web access (Pocket ID)
+Requires=trust-login.socket
+After=trust-login.socket
+
+[Service]
+User=$LOGIN_USER
+Group=$LOGIN_USER
+WorkingDirectory=/var/lib/trust-login
+ExecStart=$APP/pocket-id/pocket-id
+EnvironmentFile=$ETC/login.env
+# Exists only while 'web on' sets things up: an admin key that is gone after the restart that follows.
+EnvironmentFile=-/run/trust-login.env
+Environment=ENCRYPTION_KEY_FILE=%d/login-key SYSTEMD_SOCKET=true
+LoadCredentialEncrypted=login-key:$ETC/login-key.cred
+StateDirectory=trust-login
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+MemoryMax=1G
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=$STATE
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# It answers over its socket, and never needs to connect to anything.
+IPAddressDeny=any
+IPAddressAllow=localhost
+EOF
+    # The button on the approval site: the broker leaves a file, and this closes the rest as root.
+    write_file /etc/systemd/system/trust-web-off.path 644 <<EOF
+[Unit]
+Description=Trust broker, turn web access off when the owner asks for it
+
+[Path]
+PathChanged=$STATE/web-off
+
+[Install]
+WantedBy=paths.target
+EOF
+    write_file /etc/systemd/system/trust-web-off.service 644 <<EOF
+[Unit]
+Description=Trust broker, turn web access off
+# 'web on' deletes the file, which also triggers the path unit. Then there is nothing to do.
+ConditionPathExists=$STATE/web-off
+
+[Service]
+Type=oneshot
+ExecStart=$APP/web/web-access.sh off
+EOF
+fi
+
 write_file /usr/local/bin/trust-broker 755 <<EOF
 #!/usr/bin/env bash
 # Runs a trust-broker command with the vault key. Installed by setup-trust.sh.
 set -euo pipefail
 [[ \$EUID -eq 0 ]] || { echo "Run this with sudo: sudo trust-broker \$*" >&2; exit 1; }
+[[ \${1:-} != web ]] || { shift; exec $APP/web/web-access.sh "\$@"; }
 [[ \${1:-} != serve ]] || { echo "Use: sudo systemctl start trust-broker" >&2; exit 1; }
 args=(--pipe --wait --collect --quiet -p EnvironmentFile=$ETC/trust.env
     -p LoadCredentialEncrypted=master-key:$CRED -p PrivateNetwork=yes -p LimitCORE=0 -p UMask=0077
@@ -414,6 +564,11 @@ systemctl enable -q trust-broker.service trust-broker-mcp.socket trust-broker-ap
 systemctl restart trust-broker-mcp.socket trust-broker-approve.socket \
     || die "Could not open the listeners. Is port $MCP_PORT in use? See: ss -ltnp"
 systemctl start trust-broker.service
+if [[ $WEB_ACCESS == yes ]]; then
+    systemctl enable -q --now trust-web-off.path
+else
+    systemctl disable -q --now trust-web-off.path 2>/dev/null || true
+fi
 systemctl stop trust-worker.service 2>/dev/null || true
 systemctl enable -q trust-worker.socket
 systemctl restart trust-worker.socket
@@ -434,29 +589,11 @@ RuntimeDirectoryMode=0700
 EOF
 
 install -d -m 755 /etc/caddy/trust.d
-MCP_SITE=""
-if [[ -n $MCP_DOMAIN ]]; then
-    # The header tells the broker that the request is from another machine. Caddy replaces any
-    # value the caller sent, and adds the header if there was none.
-    MCP_SITE="
-$MCP_DOMAIN {
-	header Strict-Transport-Security \"max-age=31536000\"
-	@outside not remote_ip $MCP_ALLOW
-	abort @outside
-	request_body {
-		max_size 11MB
-	}
-	reverse_proxy 127.0.0.1:$MCP_PORT {
-		header_up X-Trust-Remote 1
-	}
-}"
-fi
 write_file /etc/caddy/trust.d/trust.caddy 644 <<EOF
 $APPROVE_DOMAIN {
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy unix/$SOCK
 }
-$MCP_SITE
 EOF
 # write_file's backups end in .bak.DATE, so the import below does not load them.
 
@@ -473,8 +610,9 @@ fi
 caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 \
     || die "Caddy's configuration is not valid. See: caddy validate --config $CADDYFILE"
 systemctl daemon-reload
-systemctl restart caddy
-ok "Caddy serves https://$APPROVE_DOMAIN${MCP_DOMAIN:+ and, for your network only, https://$MCP_DOMAIN}"
+# Writes the sites for MCP_DOMAIN and LOGIN_DOMAIN, restarts Caddy, and starts or stops Pocket ID.
+"$APP/web/web-access.sh" apply || warn "Web access has a problem; see above."
+ok "Caddy serves https://$APPROVE_DOMAIN${MCP_DOMAIN:+ and https://$MCP_DOMAIN}"
 
 ################################# 7. Checks ####################################
 

@@ -3,7 +3,6 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.dependencies import get_access_token, get_http_request
 from starlette.datastructures import Headers
 from starlette.middleware import Middleware
@@ -11,10 +10,12 @@ from starlette.responses import JSONResponse
 
 from .actions import document, form
 from .browser import Browser
+from .config import Config
 from .engine import Engine
 from .policy import Denied
 from .uploads import MAX_BYTES, Uploads
 from .vault import Vault
+from .web import Tokens, auth
 from .worker import WorkerFailed
 
 WAIT = 25  # seconds a tool call waits before it returns a request ID to poll
@@ -28,43 +29,37 @@ Start with list_items. If a result says waiting_for_owner, tell the owner to che
 then call get_result. If a request is denied, stop and tell the owner; do not rephrase and retry."""
 
 
-class ClientTokens(TokenVerifier):
-    def __init__(self, vault: Vault):
-        super().__init__()
-        self.vault = vault
-
-    async def verify_token(self, token: str) -> AccessToken | None:
-        name = self.vault.client_for(token)
-        return AccessToken(token=token, client_id=name, scopes=[]) if name else None
-
-
 class RemoteCheck:
-    """Refuse a token that arrives from another machine, unless the policy says 'remote: true'.
+    """Limits what is accepted from elsewhere. Caddy marks those requests, and is their only way in.
 
-    Caddy marks those requests with X-Trust-Remote and is their only way in.
+    X-Trust-Remote is 'web' for the internet, where only a Pocket ID login counts, and otherwise means
+    your network, where a broker token also works if the policy says 'remote: true'.
     """
     def __init__(self, app, vault: Vault, engine: Engine):
         self.app, self.vault, self.engine = app, vault, engine
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and "x-trust-remote" in (headers := Headers(scope=scope)):
-            kind, _, token = headers.get("authorization", "").partition(" ")
-            client = self.engine.policy.clients.get(self.vault.client_for(token.strip()) or "")
+            internet = headers["x-trust-remote"] == "web"
+            token = headers.get("authorization", "").partition(" ")[2].strip()
+            client = self.engine.policy.clients.get(self.vault.client_for(token) or "")
             # An upload address is its own permission: it was given to a client that passed this check.
-            upload = scope["method"] == "PUT" and scope["path"].startswith("/documents/")
-            if not upload and not (kind.lower() == "bearer" and client and client.remote):
+            if token.startswith("tb_") and (internet or not client or not client.remote) \
+                    or internet and scope["path"].startswith("/documents/"):
                 return await JSONResponse({"error": "invalid_token"}, 401)(scope, receive, send)
         await self.app(scope, receive, send)
 
 
-def site(vault: Vault, engine: Engine, domain: str = ""):
+def site(vault: Vault, engine: Engine, config: Config):
     """The web application, for this machine and, if a domain is set, for others through Caddy."""
-    return create(vault, engine).http_app(host_origin_protection=True, allowed_hosts=[domain] if domain else None,
+    provider = auth(config, vault, lambda: engine.policy, engine.web)
+    hosts = [config.mcp_domain] if config.mcp_domain else None
+    return create(vault, engine, provider).http_app(host_origin_protection=True, allowed_hosts=hosts,
                                           middleware=[Middleware(RemoteCheck, vault=vault, engine=engine)])
 
 
-def create(vault: Vault, engine: Engine) -> FastMCP:
-    mcp = FastMCP("trust-broker", instructions=INSTRUCTIONS, auth=ClientTokens(vault))
+def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
+    mcp = FastMCP("trust-broker", instructions=INSTRUCTIONS, auth=provider or Tokens(vault, lambda: engine.policy))
 
     def client() -> str:
         token = get_access_token()
@@ -171,6 +166,8 @@ def create(vault: Vault, engine: Engine) -> FastMCP:
         try:
             if "fill_document" not in engine.policy.client(client()).actions:
                 raise Denied("this client may not use documents")
+            if engine.policy.client(client()).web:
+                raise Denied("files cannot be sent from a web chat; use fill_document with a template")
             ticket = uploads.ticket(client(), name[:100])
         except Denied as e:
             raise ToolError(f"Refused: {e}") from None

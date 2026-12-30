@@ -65,6 +65,13 @@ clients:
   #   items: ["*"]
   #   actions: [derive, api_call, fill_form, fill_document]
 
+  # claude.ai, with WEB_ACCESS="yes" in trust.conf. It signs in, so it has no token, and asks you
+  # every time, whatever the tier.
+  # claude-web:
+  #   web: true
+  #   items: [home_address]
+  #   actions: [derive, fill_document]
+
   # One client for each other machine, so that you can revoke them separately.
   # laptop:
   #   remote: true                      # may connect through MCP_DOMAIN; others work only on this machine

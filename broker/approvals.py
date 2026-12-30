@@ -198,7 +198,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             "orphans": sorted(stored - set(engine.policy.items)),
             "documents": [{"id": k, **{n: d[n] for n in ("name", "client", "items", "until")}}
                           for k, d in reversed(engine.documents.items())],
-            "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
+            "web": engine.web.on if config.login_domain else None, "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
 
     # Approving
     async def approve_start(http):
@@ -231,6 +231,14 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         grant = [text(data, k, 500) for k in ("client", "item", "dest")]
         vault.revoke(*grant)
         audit.write("grant revoked", *grant)
+        return {"ok": True}
+
+    async def web_off(http):
+        signed_in(http)
+        await body(http)
+        engine.web.turn_off()
+        engine.sweep()   # cancels what web agents asked for
+        audit.write("web access turned off")
         return {"ok": True}
 
     # Secrets: they go in, but there is no way to read them back
@@ -294,7 +302,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
     posts = {"enroll/start": enroll_start, "enroll/finish": enroll_finish, "login/start": login_start,
              "login/finish": login_finish, "logout": logout, "approve/start": approve_start,
              "approve/finish": approve_finish, "deny": deny, "revoke": revoke, "items/set": set_item,
-             "items/delete": delete_item, "push": subscribe}
+             "items/delete": delete_item, "push": subscribe,
+             "web/off": web_off}
     return Starlette(routes=[
         *(Route(path, file(*f)) for path, f in FILES.items()),
         Route("/api/state", api(state)),

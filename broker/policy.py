@@ -66,6 +66,7 @@ class Client:
     always_approve: bool = False
     rate_per_hour: int = 30
     remote: bool = False   # may connect from other machines
+    web: bool = False      # the client for claude.ai; it signs in instead of using a token
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,7 @@ class Policy:
         _only(data, {"clients", "items"}, "policy")
         self.items: dict[str, Item] = {}
         self.clients: dict[str, Client] = {}
+        self.web_client: str | None = None
         for name, d in (data.get("items") or {}).items():
             where = f"items.{name}"
             if not NAME.match(str(name)):
@@ -183,7 +185,7 @@ class Policy:
             where = f"clients.{name}"
             if not NAME.match(str(name)):
                 raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
-            _only(d, {"items", "actions", "always_approve", "rate_per_hour", "remote"}, where)
+            _only(d, {"items", "actions", "always_approve", "rate_per_hour", "remote", "web"}, where)
             items, actions = d.get("items"), d.get("actions")
             if not isinstance(items, list) or any(i != "*" and i not in self.items for i in items):
                 raise PolicyError(f"{where}: items must be a list of item names, or ['*']")
@@ -192,9 +194,14 @@ class Policy:
             always, rate = d.get("always_approve", False), d.get("rate_per_hour", 30)
             if type(always) is not bool or type(rate) is not int or rate < 1:
                 raise PolicyError(f"{where}: always_approve is true/false, rate_per_hour a number")
-            if type(d.get("remote", False)) is not bool:
-                raise PolicyError(f"{where}: remote is true or false")
-            self.clients[name] = Client(name, tuple(items), tuple(actions), always, rate, d.get("remote", False))
+            remote, web = d.get("remote", False), d.get("web", False)
+            if type(remote) is not bool or type(web) is not bool or (remote and web):
+                raise PolicyError(f"{where}: remote and web are true or false, and not both true")
+            if web and self.web_client:
+                raise PolicyError(f"{where}: only one client can have web: true")
+            if web:
+                self.web_client, always = name, True   # whatever the tier or the policy says
+            self.clients[name] = Client(name, tuple(items), tuple(actions), always, rate, remote, web)
 
     @classmethod
     def load(cls, path: Path) -> "Policy":

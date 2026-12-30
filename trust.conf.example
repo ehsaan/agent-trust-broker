@@ -10,8 +10,12 @@ APPROVE_DOMAIN="approve.example.com"
 MCP_DOMAIN="mcp.example.com"
 MCP_ALLOW="private_ranges"             # or addresses such as "192.168.1.0/24", separated by spaces
 
-# For phase 4 (web apps). Not used yet.
-LOGIN_DOMAIN="login.example.com"
+# Web access: lets claude.ai use the broker, over the internet. Off unless you set "yes" and run
+# setup-trust.sh. After that, turn it off and on with: sudo trust-broker web off|on
+WEB_ACCESS="no"
+LOGIN_DOMAIN="login.example.com"        # where you sign in; needs a DNS record like the others
+WEB_ALLOW="160.79.104.0/21 153.61.216.0/21"   # who may reach MCP_DOMAIN: Anthropic's connector addresses,
+                                       # from https://platform.claude.com/docs/en/api/ip-addresses
 
 TRUST_USER="user-trust"                # system user that owns the vault; created if missing
 MCP_PORT="8090"                        # for agents on this machine; 127.0.0.1 only

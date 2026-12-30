@@ -1,5 +1,7 @@
 """Agents on other machines, as Caddy passes their requests on."""
 import asyncio, socket
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -7,6 +9,7 @@ import uvicorn
 from conftest import POLICY
 
 from broker import app
+from broker.config import Config
 from broker.policy import Policy, PolicyError
 
 DOMAIN = "mcp.example.net"
@@ -15,12 +18,10 @@ HELLO = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
 
 
-@pytest.fixture
-async def http(vault, engine):
-    engine.policy = Policy({**POLICY, "clients": {**POLICY["clients"], "laptop": {
-        "items": ["address"], "actions": ["derive", "fill_document"], "remote": True}}})
+@asynccontextmanager
+async def running(site):
     s = socket.create_server(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(app.site(vault, engine, DOMAIN), log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(site, log_level="error"))
     task = asyncio.create_task(server.serve(sockets=[s]))
     while not server.started:
         await asyncio.sleep(0.01)
@@ -28,6 +29,15 @@ async def http(vault, engine):
         yield c
     server.should_exit = True
     await task
+
+
+@pytest.fixture
+async def http(vault, engine):
+    engine.policy = Policy({**POLICY, "clients": {**POLICY["clients"], "laptop": {
+        "items": ["address"], "actions": ["derive", "fill_document"], "remote": True}}})
+    config = Config("a.example.net", Path("/x"), Path("/x"), mcp_domain=DOMAIN)
+    async with running(app.site(vault, engine, config)) as c:
+        yield c
 
 
 async def hello(http, token, headers={}, message=HELLO):

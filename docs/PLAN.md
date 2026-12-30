@@ -98,7 +98,7 @@ All made by the new scripts. **Nothing in `../setup` or `../search-mcp` is edite
 1. **Core:** vault, rules, LLM assessor, audit, approval site and push, `derive`, `api_call`, Claude Code setup. First step: confirm FastMCP and Playwright work on Python 3.14; if not, use a separate Python 3.12.
 2. **Forms and documents:** browser worker, `fill_document`.
 3. **More clients:** Gemini CLI and LAN agents.
-4. **Web apps:** Pocket ID and public MCP address. Claude supports custom connectors. Gemini's web app reportedly does too, but possibly only for personal accounts in the US, so check yours before we build for it.
+4. **Web apps:** Pocket ID and public MCP address, off by default and with an off switch (see "Phase 4: turning web access on and off"). Claude supports custom connectors. Gemini's web app reportedly does too, but possibly only for personal accounts in the US, so check yours before we build for it.
 
 ## What this does not protect against
 
@@ -151,3 +151,52 @@ All made by the new scripts. **Nothing in `../setup` or `../search-mcp` is edite
   of no use elsewhere. Caddy marks the requests that come through it.
 - **One script, `clients/connect.sh`,** sets up Claude Code and Gemini CLI, on this machine and on others. Gemini CLI gets
   the same prompt check as Claude Code.
+
+## Phase 4: turning web access on and off
+
+Web access is the only part that is open to the internet, so it is **off by default** and can be turned off
+at any time without affecting agents on this machine or in the network.
+
+| Control | Purpose |
+|---|---|
+| `WEB_ACCESS="no"` in `trust.conf` | The lasting setting, applied by `setup-trust.sh`. With `no`, Pocket ID is not installed; if it already is, it is stopped and disabled |
+| `sudo trust-broker web off` | Turns everything below off at once, without running the installer |
+| `sudo trust-broker web on` | Turns it on again. Refused if `trust.conf` was last applied with `no` |
+| `sudo trust-broker web status` | Shows the real state of each part, not only the setting |
+
+**Either control can turn it off; both must allow it to be on.** `web off` is remembered, so a restart, an update or
+another run of `setup-trust.sh` does not turn it on again.
+
+`web off` does this, in this order:
+
+1. **Broker:** refuses web clients, even with a valid login, and cancels their waiting requests. This takes effect at once.
+2. **Caddy:** removes the site for `LOGIN_DOMAIN` and limits `MCP_DOMAIN` to `MCP_ALLOW` again. It is restarted, which
+   also drops open connections.
+3. **Pocket ID:** stops and disables its service, so that it does not start again after a reboot. Its data is kept.
+4. **Check:** tests each part, and reports an error if any is still on. A failed step does not stop the later ones.
+
+Pocket ID runs as its own system user and service, `trust-login.service`, on 127.0.0.1 only. Nothing else depends on it:
+the approval site keeps its own passkeys. `uninstall-trust.sh` removes it too.
+
+**Turn off web access**, a button on the approval site, does the same from your phone. The broker cannot change Caddy or
+Pocket ID, so it stops accepting web logins and leaves a file; a systemd unit sees that file and runs `web off` as root.
+There is no button to turn it on.
+
+**Verification**
+- After `web off`: both domains drop connections from outside the network, a web login that worked before is refused,
+  and Pocket ID is not running
+- Still off after a reboot, after `update-trust.sh` and after `setup-trust.sh`
+- Claude Code, Gemini CLI, agents in the network and the approval site work the same with web access on and off
+- `web off` works while the broker or Pocket ID is down
+- With `WEB_ACCESS="no"` on a new installation, Pocket ID is never downloaded
+
+## Changes made while building phase 4
+
+- **The broker has no login pages.** Pocket ID gives Claude a token made only for this broker, and the broker checks it.
+  The plan was to run FastMCP's login proxy inside the broker, which would have put public pages next to the vault.
+- **`MCP_DOMAIN` is not open to everyone,** only to Anthropic's published connector addresses. For another web app, such as
+  Gemini, its addresses must be added to `WEB_ALLOW` and its callback address to `web/provision.py`.
+- **Two kinds of access never mix:** local tokens are refused from the internet, and a web login works for one policy client.
+- **Pocket ID is set up by the installer,** before it is public, because its first visitor becomes the admin. It has no admin
+  key afterwards, and its admin pages are open only to your network.
+- **Access tokens last 10 minutes,** because the broker cannot see that Pocket ID has withdrawn one.

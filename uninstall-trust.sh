@@ -13,6 +13,8 @@ if [[ ${1:-} == --delete-vault ]]; then
 fi
 
 systemctl disable --now trust-broker.service trust-broker-mcp.socket trust-broker-approve.socket || true
+systemctl disable --now trust-login.socket trust-login.service trust-web-off.path 2>/dev/null || true
+rm -f /etc/systemd/system/trust-login{.service,.socket}{,.bak.*} /etc/systemd/system/trust-web-off{.service,.path}{,.bak.*}
 systemctl disable --now trust-worker.socket trust-worker.service 2>/dev/null || true
 rm -f /etc/systemd/system/trust-worker{.service,.socket}{,.bak.*}
 if [[ -f /etc/apparmor.d/trust-browser ]]; then
@@ -33,7 +35,8 @@ systemctl daemon-reload
 systemctl restart caddy
 
 if [[ ${1:-} == --delete-vault ]]; then
-    rm -rf /var/lib/trust-broker /etc/trust-broker /var/backups/trust-broker
+    rm -rf /var/lib/trust-broker /etc/trust-broker /var/backups/trust-broker /var/lib/trust-login*
+    ! id user-trust-login >/dev/null 2>&1 || userdel user-trust-login
     [[ -z $TRUST_USER || $TRUST_USER == root ]] || userdel "$TRUST_USER"
     echo "Removed everything."
 else

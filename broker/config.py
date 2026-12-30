@@ -15,6 +15,9 @@ class Config:
     model_timeout: float = 120
     approval_minutes: float = 10
     mcp_domain: str = ""   # for agents on other machines; empty means this machine only
+    login_domain: str = ""   # Pocket ID, for web access; empty means none
+    login_socket: str = "/run/trust-login.sock"
+    web_file: Path = Path("/etc/trust-broker/web.json")   # exists while web access is on
     worker_socket: str = "/run/trust-worker.sock"
 
     @property
@@ -38,6 +41,7 @@ def load() -> Config:
         model_timeout=float(e.get("MODEL_TIMEOUT", Config.model_timeout)),
         approval_minutes=float(e.get("APPROVAL_MINUTES", Config.approval_minutes)),
         mcp_domain=e.get("MCP_DOMAIN", ""),
+        login_domain=e.get("LOGIN_DOMAIN", "") if e.get("WEB_ACCESS") == "yes" else "",
         worker_socket=e.get("TRUST_WORKER", Config.worker_socket),
     )
 

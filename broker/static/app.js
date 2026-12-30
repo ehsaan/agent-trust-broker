@@ -117,6 +117,9 @@ async function refresh() {
   if (changed("waiting", s.waiting)) fill("waiting", s.waiting.map(requestCard), "Nothing is waiting.");
   const items = [...s.items, ...s.orphans.map((name) => ({ name, description: "Not in the policy file", stored: true }))];
   if (changed("items", items)) fill("items", items.map(itemCard), "Add items to the policy file first.");
+  $("web").hidden = s.web === null; $("weboff").hidden = !s.web;
+  $("webstate").textContent = s.web ? "On: Claude on the web can ask for your items, after signing in. You approve every request."
+    : "Off. To turn it on, run on the server: sudo trust-broker web on";
   $("ready").hidden = !s.documents.length;
   if (changed("documents", s.documents)) fill("documents", s.documents.map((d) => {
     const card = el("div", undefined, "card"), link = el("a", "Download");
@@ -145,6 +148,10 @@ async function refresh() {
 
 $("login").onclick = () => attempt($("login"), async () => { await usePasskey("login", {}); await refresh(); });
 $("logout").onclick = () => attempt($("logout"), async () => { await call("logout", {}); show(false); });
+$("weboff").onclick = () => attempt($("weboff"), async () => {
+  if (!confirm("Turn off web access? You can only turn it on again on the server.")) return;
+  await call("web/off", {}); await refresh(); say("Web access is off.");
+});
 $("push").onclick = () => attempt($("push"), async () => {
   if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked in the browser settings.");
   await navigator.serviceWorker.register("/sw.js");
