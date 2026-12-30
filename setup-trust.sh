@@ -653,9 +653,9 @@ if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
     exposed=0
     for path in "$STATE/vault.db" "$CRED" "$ETC/policy.yaml" "$SOCK" "$WORKER_SOCK" \
                 "/proc/$(systemctl show -p MainPID --value trust-broker)/mem"; do
-        if runuser -u "$SUDO_USER" -- test -r "$path"; then warn "$SUDO_USER can read $path"; exposed=1; fi
+        if runuser -u "$SUDO_USER" -- bash -c '[[ -r $1 ]]' _ "$path"; then warn "$SUDO_USER can read $path"; exposed=1; fi
     done
-    if runuser -u "$WEB_USER" -- test -r "$STATE/vault.db"; then warn "$WEB_USER can read the vault"; exposed=1; fi
+    if runuser -u "$WEB_USER" -- bash -c '[[ -r $1 ]]' _ "$STATE/vault.db"; then warn "$WEB_USER can read the vault"; exposed=1; fi
     (( exposed )) || ok "$SUDO_USER cannot read the vault, key, policy, sockets or broker memory"
 fi
 if ! getent hosts "$APPROVE_DOMAIN" >/dev/null; then

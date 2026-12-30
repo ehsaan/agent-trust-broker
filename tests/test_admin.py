@@ -1,5 +1,5 @@
 """The update and backup commands, with systemd and the users left out."""
-import getpass, os, re, subprocess, sys
+import os, re, subprocess, sys
 from pathlib import Path
 
 import pytest
@@ -52,7 +52,8 @@ def test_update_shows_changes_and_installs_the_copy(run, source, tmp_path):
     # What is installed is what was shown, even if an agent changes the folder in between.
     s = (tmp_path / "update.sh").read_text().replace("read -rp", f"echo three > {source}/broker/a.py; read -rp")
     (tmp_path / "swap.sh").write_text(s)
-    subprocess.run(["bash", tmp_path / "swap.sh", "--repin-model"], input="yes\n", text=True, check=True, capture_output=True)
+    subprocess.run(["bash", tmp_path / "swap.sh", "--repin-model"], input="yes\n", text=True, check=True, capture_output=True,
+                   env={k: v for k, v in os.environ.items() if k != "SUDO_USER"})
     assert (tmp_path / "ran").read_text().startswith("INSTALLING two") and (tmp_path / "ran").read_text().endswith(f"{source} --repin-model\n")
 
 
@@ -110,10 +111,17 @@ def test_deletes_stop_at_an_empty_variable():
                 assert not re.search(r"\$(\w|\{\w+\})", command), f"{f.name}: {line}"
 
 
+def test_scripts_do_not_use_the_test_program_for_rights():
+    """Newer Ubuntu versions have one that ignores setfacl. Bash's own [[ -w ]] asks the system."""
+    for f in (*(ROOT / "admin").iterdir(), *ROOT.glob("*.sh"), *(ROOT / "web").glob("*.sh")):
+        assert not f.is_file() or not re.search(r"(as_\w+|--) test -[rwx]", f.read_text()), f.name
+
+
 STUBS = {
     "runuser": 'shift 3; exec "$@"', "chown": "", "setfacl": "", "visudo": "", "pgrep": "exit 1",
     "getent": 'echo "x:x:1:1::$T/home/me:/bin/bash"', "useradd": 'mkdir -p "$T/home/agents"',
-    "id": '[[ $1 != agents ]] || exit $([[ -d $T/home/agents ]]; echo $?); case $1 in -Gn) echo agents ;; *) exec /usr/bin/id "$@" ;; esac',
+    "id": '[[ $1 != agents ]] || exit $([[ -d $T/home/agents ]]; echo $?); case $1 in -Gn) echo agents ;; -gn) echo me ;; *) exec /usr/bin/id "$@" ;; esac',
+    "stat": "echo me",
     "sudo": '[[ $1 == -u ]] || exit 1; shift 3; exec "$@"',
     "trust-broker": 'if [[ $1 == status ]]; then echo "agents:   claude-code"; else echo tb_new; fi',
 }
@@ -134,7 +142,7 @@ def agents(tmp_path):
              ("/etc/sudoers.d/", f"{t}/etc/"), ("/usr/local/bin/", f"{t}/bin/"),
              ("/var/lib/trust-source", f"{t}/keep"), ("/etc/trust-broker/trust.env", f"{t}/etc/trust.env"),
              ("/opt/trust-broker/clients", f"{t}/opt"), ("export PATH=", f"export PATH={t}/bin:"), ("PATH=/", f"PATH={t}/bin:/"),
-             ("[[ $EUID -eq 0 ]]", "true"), ("[[ $(id -un) != agents ]]", "true"))
+             ('-o "$YOU" -g "$(id -gn "$YOU")" ', ""), ("[[ $EUID -eq 0 ]]", "true"), ("[[ $(id -un) != agents ]]", "true"))
     (t / "admin").mkdir()
     for name in ("agents", "setup-agents.sh"):
         s = (ROOT / "admin" / name).read_text()
@@ -143,7 +151,7 @@ def agents(tmp_path):
         for old, new in paths:
             s = s.replace(old, new)
         (t / "admin" / name).write_text(s)
-    env = {"PATH": f"{t}/bin:/usr/bin:/bin", "T": str(t), "SUDO_USER": getpass.getuser(), "HOME": f"{t}/home/me",
+    env = {"PATH": f"{t}/bin:/usr/bin:/bin", "T": str(t), "SUDO_USER": "me", "HOME": f"{t}/home/me",
            "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a"}
 
     def call(*args, code=0, cwd=t):

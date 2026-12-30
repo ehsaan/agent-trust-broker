@@ -43,6 +43,10 @@ YOUR_HOME=$(getent passwd "$YOU" | cut -d: -f6)
 as_you()    { ( cd / && runuser -u "$YOU" -- env HOME="$YOUR_HOME" "$@" ); }
 as_agents() { ( cd / && runuser -u "$AGENTS" -- env HOME="$HOME_DIR" PATH="$HOME_DIR/.local/bin:$PATH" "$@" ); }
 
+# Asks the system. The 'test' program of newer Ubuntu versions looks only at the basic permissions, not at setfacl's.
+# shellcheck disable=SC2016
+can_write() { "$1" bash -c '[[ -w $1 ]]' _ "$2"; }
+
 check_folder() {   # prints the full path. It may be a link only if this script made it
     local f
     f=$(realpath -e -- "$(dirname -- "$1")")/$(basename -- "$1") || die "$1 does not exist."
@@ -233,12 +237,12 @@ if (( FIRST )); then
 fi
 closed=1
 for path in "$YOUR_HOME" "$YOUR_HOME/.claude" "$YOUR_HOME/.claude.json" "$YOUR_HOME/.ssh" "$RELEASE" /var/lib/trust-broker /etc/trust-broker "$KEEP"; do
-    if as_agents ls "$path" >/dev/null 2>&1 || as_agents test -w "$path"; then bad "$AGENTS can open $path"; closed=0; fi
+    if as_agents ls "$path" >/dev/null 2>&1 || can_write as_agents "$path"; then bad "$AGENTS can open $path"; closed=0; fi
 done
 (( ! closed )) || ok "$AGENTS cannot open your home folder, the release folder or the broker's files"
 if as_agents sudo -n true >/dev/null 2>&1; then bad "$AGENTS can use sudo"; else ok "$AGENTS cannot use sudo"; fi
-if as_agents git -C "$SEEN" status --short >/dev/null 2>&1 && as_agents test -w "$SEEN"; then ok "$AGENTS can work in $SEEN"; else bad "$AGENTS cannot work in $SEEN"; fi
-if as_you test -w "$FOLDER/README.md"; then ok "you can edit the files in $FOLDER"; else bad "you cannot edit the files in $FOLDER"; fi
+if as_agents git -C "$SEEN" status --short >/dev/null 2>&1 && can_write as_agents "$SEEN"; then ok "$AGENTS can work in $SEEN"; else bad "$AGENTS cannot work in $SEEN"; fi
+if can_write as_you "$FOLDER/README.md"; then ok "you can edit the files in $FOLDER"; else bad "you cannot edit the files in $FOLDER"; fi
 if as_you git -C "$FOLDER" status --short >/dev/null 2>&1; then bad "Git still runs in $FOLDER as $YOU; is there a safe.directory setting?"; else ok "Git does not run in $FOLDER as $YOU. Use: agents git"; fi
 if as_agents claude --version >/dev/null 2>&1; then ok "Claude Code starts as $AGENTS"; else bad "Claude Code does not start as $AGENTS"; fi
 
