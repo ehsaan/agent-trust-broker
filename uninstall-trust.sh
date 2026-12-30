@@ -40,3 +40,4 @@ else
     echo "Removed. Kept: /var/lib/trust-broker, /etc/trust-broker, /var/backups/trust-broker and the system user."
 fi
 echo "For Claude Code, also run: claude mcp remove --scope user trust-broker"
+echo "For Gemini CLI: gemini mcp remove --scope user trust-broker"

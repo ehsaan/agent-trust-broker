@@ -72,16 +72,16 @@ for arg in "$@"; do
     esac
 done
 
-# shellcheck disable=SC2034  # MCP_DOMAIN and LOGIN_DOMAIN are for later phases
+# shellcheck disable=SC2034  # LOGIN_DOMAIN is for a later phase
 APPROVE_DOMAIN="" MCP_DOMAIN="" LOGIN_DOMAIN="" TRUST_USER="" MCP_PORT="" OLLAMA_URL="" MODEL=""
-MODEL_TIMEOUT="" APPROVAL_MINUTES=""
+MODEL_TIMEOUT="" APPROVAL_MINUTES="" MCP_ALLOW="private_ranges"
 [[ -f $SRC/trust.conf ]] || die "Copy trust.conf.example to trust.conf and edit it first."
 # Read, not sourced: trust.conf is writable by your account, and this runs as root.
 while IFS= read -r line || [[ -n $line ]]; do
     [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
     [[ $line =~ ^([A-Z_]+)=\"([^\"\$\`\\]*)\"[[:space:]]*(#.*)?$ ]] || die "trust.conf: cannot read this line: $line"
     case ${BASH_REMATCH[1]} in
-        APPROVE_DOMAIN|MCP_DOMAIN|LOGIN_DOMAIN|TRUST_USER|MCP_PORT|OLLAMA_URL|MODEL|MODEL_TIMEOUT|APPROVAL_MINUTES)
+        APPROVE_DOMAIN|MCP_DOMAIN|LOGIN_DOMAIN|TRUST_USER|MCP_PORT|OLLAMA_URL|MODEL|MODEL_TIMEOUT|APPROVAL_MINUTES|MCP_ALLOW)
             printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}" ;;
         *) die "trust.conf: unknown setting ${BASH_REMATCH[1]}" ;;
     esac
@@ -89,6 +89,10 @@ done < "$SRC/trust.conf"
 
 domain_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
 [[ $APPROVE_DOMAIN =~ $domain_re ]] || die "APPROVE_DOMAIN is not a valid domain name."
+[[ -z $MCP_DOMAIN || $MCP_DOMAIN =~ $domain_re && $MCP_DOMAIN != "$APPROVE_DOMAIN" ]] \
+    || die "MCP_DOMAIN must be a domain name other than APPROVE_DOMAIN, or empty."
+[[ $MCP_ALLOW =~ ^(private_ranges|[0-9a-f.:/]+)(\ (private_ranges|[0-9a-f.:/]+))*$ ]] \
+    || die "MCP_ALLOW must be private_ranges and/or IP addresses, separated by spaces."
 [[ $TRUST_USER =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "TRUST_USER is not a valid user name."
 [[ $MCP_PORT =~ ^[0-9]+$ ]] && (( MCP_PORT >= 1024 && MCP_PORT <= 65535 )) || die "MCP_PORT must be 1024 to 65535."
 [[ $OLLAMA_URL =~ ^http://(127\.0\.0\.1|localhost):[0-9]+$ ]] || die "OLLAMA_URL must be on this machine."
@@ -202,6 +206,7 @@ MODEL=$MODEL
 MODEL_DIGEST=$DIGEST
 MODEL_TIMEOUT=$MODEL_TIMEOUT
 APPROVAL_MINUTES=$APPROVAL_MINUTES
+MCP_DOMAIN=$MCP_DOMAIN
 EOF
 
 seal_key() {   # reads the key on stdin; no PCRs, so firmware updates do not lock the vault
@@ -429,11 +434,29 @@ RuntimeDirectoryMode=0700
 EOF
 
 install -d -m 755 /etc/caddy/trust.d
+MCP_SITE=""
+if [[ -n $MCP_DOMAIN ]]; then
+    # The header tells the broker that the request is from another machine. Caddy replaces any
+    # value the caller sent, and adds the header if there was none.
+    MCP_SITE="
+$MCP_DOMAIN {
+	header Strict-Transport-Security \"max-age=31536000\"
+	@outside not remote_ip $MCP_ALLOW
+	abort @outside
+	request_body {
+		max_size 11MB
+	}
+	reverse_proxy 127.0.0.1:$MCP_PORT {
+		header_up X-Trust-Remote 1
+	}
+}"
+fi
 write_file /etc/caddy/trust.d/trust.caddy 644 <<EOF
 $APPROVE_DOMAIN {
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy unix/$SOCK
 }
+$MCP_SITE
 EOF
 # write_file's backups end in .bak.DATE, so the import below does not load them.
 
@@ -451,7 +474,7 @@ caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 \
     || die "Caddy's configuration is not valid. See: caddy validate --config $CADDYFILE"
 systemctl daemon-reload
 systemctl restart caddy
-ok "Caddy serves https://$APPROVE_DOMAIN"
+ok "Caddy serves https://$APPROVE_DOMAIN${MCP_DOMAIN:+ and, for your network only, https://$MCP_DOMAIN}"
 
 ################################# 7. Checks ####################################
 
@@ -493,6 +516,19 @@ elif [[ $(curl -fsS --max-time 10 --resolve "$APPROVE_DOMAIN:443:127.0.0.1" "htt
 else
     warn "https://$APPROVE_DOMAIN does not work yet. The certificate can take a minute. See: journalctl -u caddy -e"
 fi
+if [[ -n $MCP_DOMAIN ]]; then
+    remote_code() {
+        curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST --resolve "$MCP_DOMAIN:443:127.0.0.1" "https://$MCP_DOMAIN/mcp"
+    }
+    remote_ready() { [[ $(remote_code) == 401 ]]; }
+    if ! getent hosts "$MCP_DOMAIN" >/dev/null; then
+        warn "$MCP_DOMAIN has no DNS record yet, so agents on other machines cannot connect."
+    elif wait_for 40 remote_ready; then
+        ok "https://$MCP_DOMAIN works, and needs a token"
+    else
+        warn "https://$MCP_DOMAIN does not work yet. See: journalctl -u caddy -e"
+    fi
+fi
 
 if [[ -n $NEW_KEY ]]; then
     cat <<EOF
@@ -512,7 +548,7 @@ Next:
   2. sudoedit $ETC/policy.yaml               then: sudo systemctl restart trust-broker
   3. Enter your values on the approval site
   4. sudo trust-broker client-add claude-code
-  5. $SRC/clients/claude-code.sh             as yourself, not with sudo; asks for that token
+  5. $SRC/clients/connect.sh claude-code     as yourself, not with sudo; asks for that token
 Run the sudo commands in your own terminal, not through an agent.
 EOF
 (( WARNINGS == 0 )) || printf '\n%s warning(s) above.\n' "$WARNINGS"

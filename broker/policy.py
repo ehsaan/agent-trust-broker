@@ -65,6 +65,7 @@ class Client:
     actions: tuple[str, ...]
     always_approve: bool = False
     rate_per_hour: int = 30
+    remote: bool = False   # may connect from other machines
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ class Policy:
             where = f"clients.{name}"
             if not NAME.match(str(name)):
                 raise PolicyError(f"{where}: use lowercase letters, digits, - and _")
-            _only(d, {"items", "actions", "always_approve", "rate_per_hour"}, where)
+            _only(d, {"items", "actions", "always_approve", "rate_per_hour", "remote"}, where)
             items, actions = d.get("items"), d.get("actions")
             if not isinstance(items, list) or any(i != "*" and i not in self.items for i in items):
                 raise PolicyError(f"{where}: items must be a list of item names, or ['*']")
@@ -191,7 +192,9 @@ class Policy:
             always, rate = d.get("always_approve", False), d.get("rate_per_hour", 30)
             if type(always) is not bool or type(rate) is not int or rate < 1:
                 raise PolicyError(f"{where}: always_approve is true/false, rate_per_hour a number")
-            self.clients[name] = Client(name, tuple(items), tuple(actions), always, rate)
+            if type(d.get("remote", False)) is not bool:
+                raise PolicyError(f"{where}: remote is true or false")
+            self.clients[name] = Client(name, tuple(items), tuple(actions), always, rate, d.get("remote", False))
 
     @classmethod
     def load(cls, path: Path) -> "Policy":

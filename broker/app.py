@@ -5,6 +5,8 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.dependencies import get_access_token, get_http_request
+from starlette.datastructures import Headers
+from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 
 from .actions import document, form
@@ -34,6 +36,31 @@ class ClientTokens(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         name = self.vault.client_for(token)
         return AccessToken(token=token, client_id=name, scopes=[]) if name else None
+
+
+class RemoteCheck:
+    """Refuse a token that arrives from another machine, unless the policy says 'remote: true'.
+
+    Caddy marks those requests with X-Trust-Remote and is their only way in.
+    """
+    def __init__(self, app, vault: Vault, engine: Engine):
+        self.app, self.vault, self.engine = app, vault, engine
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and "x-trust-remote" in (headers := Headers(scope=scope)):
+            kind, _, token = headers.get("authorization", "").partition(" ")
+            client = self.engine.policy.clients.get(self.vault.client_for(token.strip()) or "")
+            # An upload address is its own permission: it was given to a client that passed this check.
+            upload = scope["method"] == "PUT" and scope["path"].startswith("/documents/")
+            if not upload and not (kind.lower() == "bearer" and client and client.remote):
+                return await JSONResponse({"error": "invalid_token"}, 401)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+def site(vault: Vault, engine: Engine, domain: str = ""):
+    """The web application, for this machine and, if a domain is set, for others through Caddy."""
+    return create(vault, engine).http_app(host_origin_protection=True, allowed_hosts=[domain] if domain else None,
+                                          middleware=[Middleware(RemoteCheck, vault=vault, engine=engine)])
 
 
 def create(vault: Vault, engine: Engine) -> FastMCP:

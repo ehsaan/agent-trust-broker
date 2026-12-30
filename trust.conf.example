@@ -5,8 +5,12 @@
 # change it later, you must add your passkeys again.
 APPROVE_DOMAIN="approve.example.com"
 
-# Used from phase 3 (agents on other machines) and phase 4 (web apps). Not used yet.
+# For agents on other machines in your network. Leave empty to allow only this machine. It needs
+# a DNS record like the one above, for the certificate, but answers only the addresses in MCP_ALLOW.
 MCP_DOMAIN="mcp.example.com"
+MCP_ALLOW="private_ranges"             # or addresses such as "192.168.1.0/24", separated by spaces
+
+# For phase 4 (web apps). Not used yet.
 LOGIN_DOMAIN="login.example.com"
 
 TRUST_USER="user-trust"                # system user that owns the vault; created if missing

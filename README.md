@@ -4,13 +4,13 @@ Lets AI agents use your private data (SSN, bank details, address, API tokens) wi
 An agent asks for an action. Fixed rules check it, a local model reviews it, you approve risky
 requests with a passkey on your phone, and the agent gets only the result.
 
-The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **Phases 1 and 2 are built:**
+The design and later phases are in [docs/PLAN.md](docs/PLAN.md). **Phases 1 to 3 are built:**
 
 - `derive`: fixed questions, such as "last 4 digits"
 - `api_call`: HTTPS requests in which the broker adds a token
 - `browser_*`: web forms, in the broker's own browser. You approve the page, the fields and the other contents of the form
 - `fill_document`: PDF forms and text. You download the result from the approval site; the agent never gets it
-- The approval site and Claude Code setup
+- The approval site, and setup for Claude Code, Gemini CLI and agents on other machines in your network
 
 ## Install
 
@@ -23,24 +23,43 @@ sudo trust-broker enroll-code         # then open the approval site and add your
 sudoedit /etc/trust-broker/policy.yaml
 sudo systemctl restart trust-broker   # then enter your values on the approval site
 sudo trust-broker client-add claude-code
-./clients/claude-code.sh              # as yourself; asks for the token
+./clients/connect.sh claude-code      # as yourself; asks for the token
 ```
 
 Run the `sudo` commands in your own terminal, not through an agent. On an iPhone, add the approval
 site to the Home Screen first, then turn on notifications there.
 
-## Update from phase 1
+## Update from an earlier phase
 
 ```bash
 sudo ./update-trust.sh                   # adds the browser (about 140 MB to download) and its own system user
 sudoedit /etc/trust-broker/policy.yaml   # see policy.example.yaml
 sudo trust-broker check-policy && sudo systemctl restart trust-broker
-./clients/claude-code.sh                 # optional: updates the instructions; asks for the token
+./clients/connect.sh claude-code         # optional: updates the instructions; asks for the token
 ```
 
 In the policy, add `fill_form` and `fill_document` to the client's `actions`, and `forms` or `documents: true` to the
 items that may be used that way. If a site looks broken, the agent's snapshot lists the blocked hosts; add only the ones
 you trust to `also`, because a script from such a host can read what is filled in.
+
+## Connect more agents
+
+**Gemini CLI on this machine:** install it (`npm install -g @google/gemini-cli`), add a `gemini-cli` client to the policy,
+restart the broker, then run `sudo trust-broker client-add gemini-cli` and `./clients/connect.sh gemini-cli`.
+
+**Another machine in your network:** set `MCP_DOMAIN` in `trust.conf` and run `sudo ./setup-trust.sh`. Add a client with
+`remote: true` to the policy, restart the broker and create its token. Then, from this folder:
+
+```bash
+scp -r clients laptop:trust-clients
+ssh -t laptop ./trust-clients/connect.sh claude-code --url https://mcp.example.com
+```
+
+Any other MCP client works too: Streamable HTTP at `https://MCP_DOMAIN/mcp`, with the header `Authorization: Bearer TOKEN`.
+To cut off a machine, run `sudo trust-broker client-remove NAME`.
+
+If a machine in your network gets no answer, your router may show its public address to Caddy. Add that address to
+`MCP_ALLOW`. Some routers instead show their own address for traffic from the internet; then only the token keeps others out.
 
 ## Commands
 

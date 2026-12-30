@@ -60,3 +60,14 @@ clients:
     items: ["*"]                        # or a list of names
     actions: [derive, api_call, fill_form, fill_document]
     rate_per_hour: 30
+
+  # gemini-cli:
+  #   items: ["*"]
+  #   actions: [derive, api_call, fill_form, fill_document]
+
+  # One client for each other machine, so that you can revoke them separately.
+  # laptop:
+  #   remote: true                      # may connect through MCP_DOMAIN; others work only on this machine
+  #   items: [home_address]
+  #   actions: [derive, fill_document]
+  #   always_approve: true              # ask every time, whatever the tier

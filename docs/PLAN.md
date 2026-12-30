@@ -143,3 +143,11 @@ All made by the new scripts. **Nothing in `../setup` or `../search-mcp` is edite
   other active parts are removed from the result.
 - **PDFs are handled by the worker,** in a separate process with limits, because the file comes from an agent.
 - **The browser download is pinned by hash,** like the Python packages.
+
+## Changes made while building phase 3
+
+- **`MCP_DOMAIN` answers only private network addresses.** It must be opened further for phase 4.
+- **A token works from other machines only with `remote: true`** in the policy, so a token copied from this machine is
+  of no use elsewhere. Caddy marks the requests that come through it.
+- **One script, `clients/connect.sh`,** sets up Claude Code and Gemini CLI, on this machine and on others. Gemini CLI gets
+  the same prompt check as Claude Code.
