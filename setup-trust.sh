@@ -546,13 +546,16 @@ write_file /usr/local/bin/trust-broker 755 <<EOF
 #!/usr/bin/env bash
 # Runs a trust-broker command with the vault key. Installed by setup-trust.sh.
 set -euo pipefail
+case \${1:-help} in help|-h|--help) exec cat $APP/admin/help.txt ;; esac
 [[ \$EUID -eq 0 ]] || { echo "Run this with sudo: sudo trust-broker \$*" >&2; exit 1; }
-case \${1:-} in
+case \$1 in
     web) shift; exec $APP/web/web-access.sh "\$@" ;;
     update) shift; exec $APP/admin/update.sh "\$@" ;;
     agents) shift; exec $APP/admin/setup-agents.sh "\$@" ;;
     backup|check-backup) exec $APP/admin/backup.sh "\$@" ;;
     backup-data) shift; set -- backup ;;
+    status|check-policy|enroll-code|passkey-remove|client-add|client-remove|scan|serve) ;;
+    *) echo "There is no command '\$1'. See: trust-broker help" >&2; exit 1 ;;
 esac
 [[ \${1:-} != serve ]] || { echo "Use: sudo systemctl start trust-broker" >&2; exit 1; }
 args=(--pipe --wait --collect --quiet -p EnvironmentFile=$ETC/trust.env
@@ -567,6 +570,9 @@ else
 fi
 exec systemd-run "\${args[@]}" $APP/venv/bin/python -P -m broker "\$@"
 EOF
+
+install -m 755 "$APP/admin/menu.sh" /usr/local/bin/trust-menu
+if [[ -e /etc/trust-agents.conf ]]; then install -m 755 "$APP/admin/agents" /usr/local/bin/agents; fi
 
 systemctl daemon-reload
 trust-broker check-policy || die "Fix $ETC/policy.yaml, then run this again."

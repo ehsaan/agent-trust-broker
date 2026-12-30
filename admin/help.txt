@@ -1,0 +1,40 @@
+Trust broker. For the common tasks there is a menu: trust-menu
+
+Use: sudo trust-broker COMMAND
+
+Look
+  status                   agents, passkeys and which values are stored
+  web status               web access
+  scan FOLDER              list files that contain a stored value (not inside PDF, Office or zip files)
+  help                     this text; needs no sudo
+
+Install changes
+  update                   show what changed in the release folder, ask, then install it
+  update --from FOLDER     the same, from another folder
+  update --repin-model     also trust the local model again, after updating it in Ollama
+
+Agents
+  check-policy             check /etc/trust-broker/policy.yaml after editing it
+  client-add NAME          create an agent token, or replace it; shown once
+  client-remove NAME       revoke an agent token
+  agents FOLDER            give agents their own Linux user, with this folder
+  agents --share FOLDER    let them work in another folder too
+  agents --undo            give the folders back to you
+
+Passkeys and web access
+  enroll-code              a one-time code for adding a passkey
+  passkey-remove ID        remove a passkey; status shows the ID
+  web on | web off         turn web access on or off
+  web login-link           a one-time link to add or replace the login passkey for the web
+  web new-secret           a new secret for the connector in Claude; the old one stops working
+
+Backup
+  backup FILE              write an encrypted copy of the vault, and FILE.policy.yaml
+  check-backup FILE        check that your recovery key opens a copy; changes nothing
+
+As yourself, without sudo
+  agents claude            start Claude Code as the agents' user (also: gemini, git ..., bash)
+  agents release           copy the finished changes on 'main' to the release folder
+  trust-menu deploy        release and update in one step
+
+Values are entered and requests approved on the approval site, not here.

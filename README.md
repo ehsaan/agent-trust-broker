@@ -100,22 +100,7 @@ needs a random address, given to your signed-in chat, that works once and for 10
 
 ## Commands
 
-| Command | Purpose |
-|---|---|
-| `sudo trust-broker status` | Agents, passkeys and which values are stored |
-| `sudo trust-broker check-policy` | Check `policy.yaml` after editing |
-| `sudo trust-broker client-add NAME` / `client-remove NAME` | Create, replace or revoke an agent token |
-| `sudo trust-broker enroll-code` / `passkey-remove ID` | Add or remove a passkey |
-| `sudo trust-broker scan FOLDER` | List files that contain a stored value. Does not look inside PDF, Office or zip files |
-| `sudo trust-broker update --repin-model` | Trust the model again after updating it in Ollama |
-| `sudo trust-broker update` | Install the source folder, after showing what changed. Goes back if the new version fails. Also applies `trust.conf` |
-| `sudo trust-broker agents FOLDER` | Give agents their own Linux user, see below. `--share FOLDER` adds a folder, `--undo` goes back |
-| `agents claude`, `agents release` | Start an agent as that user; copy finished changes on `main` to `/srv/trust-release` |
-| `sudo trust-broker backup FILE` / `check-backup FILE` | Copy the encrypted vault and the policy, or check that your recovery key opens a copy |
-| `sudo ./uninstall-trust.sh` | Remove it |
-| `journalctl -u trust-broker -u trust-worker -u trust-login -e` | Log |
-
-Restarting the broker drops waiting requests and filled documents, and signs you out of the approval site.
+Run `trust-menu` for the common tasks. All commands and step-by-step tasks are in [docs/README.md](docs/README.md).
 
 ## A separate user for agents
 

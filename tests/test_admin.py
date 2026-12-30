@@ -240,3 +240,84 @@ def test_agents_setup_keeps_the_original_if_the_copy_differs(agents):
     (t / "admin/setup-agents.sh").write_text(changed)
     assert "differs" in call("bash", t / "admin/setup-agents.sh", dev, code=1)
     assert (dev / "trust.conf").exists() and not dev.is_symlink() and not (t / "agents.conf").exists()
+
+
+@pytest.fixture
+def menu(tmp_path):
+    t = tmp_path
+    (t / "bin").mkdir()
+    for name in ("sudo", "sudoedit", "agents", "systemctl"):
+        (t / "bin" / name).write_text(f'#!/bin/bash\necho "{name} $*" >> {t}/ran\n[[ "{name} $*" != "$FAIL"* || -z $FAIL ]]\n')
+        (t / "bin" / name).chmod(0o755)
+    s = (ROOT / "admin/menu.sh").read_text()
+    for old, new in (("export PATH=", f"export PATH={t}/bin:"), ("AGENTS=/usr/local/bin/", f"AGENTS={t}/bin/"), ("[[ $(id -un) != agents ]]", "true")):
+        assert old in s
+        s = s.replace(old, new)
+    (t / "menu").write_text(s)
+
+    def go(*args, keys="", fail="", code=0):
+        (t / "ran").write_text("")
+        r = subprocess.run(["bash", t / "menu", *args], input=keys, capture_output=True, text=True, timeout=10,
+                           env={"HOME": str(t), "FAIL": fail, "PATH": "/usr/bin:/bin"})
+        assert r.returncode == code, r.stdout + r.stderr
+        ran = (t / "ran").read_text().replace(f"{t}/bin/", "").replace("/usr/local/bin/", "").split("\n")[:-1]
+        return ran, r.stdout + r.stderr
+    return go
+
+
+def test_menu_deploys(menu):
+    both = ["agents release", "sudo trust-broker update"]
+    assert menu("deploy")[0] == menu(keys="1\nq\n")[0] == menu(keys="deploy\n")[0] == both
+    ran, out = menu(keys="1\n", fail="agents release")          # an older release is not installed instead
+    assert ran == both[:1] and "did not finish" in out
+    menu("deploy", fail="agents release", code=1)
+
+
+def test_menu_other_choices(menu, tmp_path):
+    ran, out = menu(keys="99\nrm -rf x\n\n$(touch /tmp/x)\nq\n")
+    assert ran == [] and out.count("There is no") == 3
+    menu("nothing", code=1)
+    menu("deploy", "more", code=1)
+    assert menu("policy", keys="yes\n")[0] == ["sudoedit /etc/trust-broker/policy.yaml", "sudo trust-broker check-policy", "sudo systemctl restart trust-broker"]
+    assert len(menu("policy", keys="no\n")[0]) == 2
+    ran, out = menu("policy", keys="yes\n", fail="sudo /usr/local/bin/trust-broker check-policy", code=1)      # wrong: no restart
+    assert len(ran) == 2 and "mistake" in out
+    assert menu("web", keys="off\n")[0][-1] == "sudo trust-broker web off" and len(menu("web", keys="\n")[0]) == 1
+    assert "No backups" in menu("check", code=1)[1]
+    ran = menu("backup", keys="yes\n")[0]
+    file = ran[0].removeprefix("sudo trust-broker backup ")
+    assert file.startswith(f"{tmp_path}/trust-backups/vault-") and ran[1] == f"sudo trust-broker check-backup {file}"
+    assert (tmp_path / "trust-backups").stat().st_mode & 0o777 == 0o700
+    for name in ("vault-20260101-000000.db", "vault-20270101-000000.db", "vault-20260601-000000.db"):
+        (tmp_path / "trust-backups" / name).touch()
+    assert menu("check")[0][0].endswith("vault-20270101-000000.db")
+
+
+@pytest.fixture
+def command(tmp_path):
+    """The 'trust-broker' command, as the installer writes it."""
+    s = (ROOT / "setup-trust.sh").read_text()
+    body = re.search(r"write_file /usr/local/bin/trust-broker 755 <<EOF\n(.*?\n)EOF\n", s, re.S)[1]
+    text = subprocess.run(["bash"], input=f"APP={ROOT} ETC=/e STATE=/s CRED=/c TRUST_USER=u\ncat <<EOF\n{body}EOF\n",
+                          capture_output=True, text=True, check=True).stdout
+
+    def go(*args, root=True):
+        script = text.replace("[[ $EUID -eq 0 ]]", str(root).lower()).replace("exec systemd-run", "echo RUN").replace(f"exec {ROOT}", "echo RUN ")
+        r = subprocess.run(["bash", "-c", script, "trust-broker", *args], capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout + r.stderr
+    return go
+
+
+def test_help(command):
+    text = (ROOT / "admin/help.txt").read_text()
+    for args in ((), ("help",), ("--help",), ("-h",)):
+        assert command(*args, root=False) == (0, text)
+    assert command("status", root=False)[0] == 1
+    code, out = command("stauts")
+    assert code == 1 and "trust-broker help" in out and "RUN" not in out
+    part = text[text.index("Look"):text.index("As yourself")]
+    listed = set(re.findall(r"^  ([a-z-]+)", part, re.M)) - {"help"}
+    for name in listed:
+        assert command(name, "x")[1].startswith("RUN"), name
+    known = set(re.findall(r'add_parser\("([a-z-]+)"', (ROOT / "broker/__main__.py").read_text())) | {"client-add", "client-remove", "passkey-remove", "scan"}
+    assert known - {"serve"} <= listed and max(map(len, text.split("\n"))) <= 110

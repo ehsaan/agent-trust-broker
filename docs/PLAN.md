@@ -216,6 +216,8 @@ There is no button to turn it on.
 - **You see a PDF form before you approve it,** with the agent's text filled in and marks where private values go. Fields that are
   not visible are named. PDFium draws it in a process that gets no private value and may not open files, use the network or
   reach other processes. The drawing can differ from what another PDF program shows.
+- **`trust-menu`** is installed as root's file, not a script in the source folder: agents can change that folder, and the menu
+  leads to your sudo password.
 - **`trust-broker update`** installs a copy that only root can change, after showing every difference. The source folder is
   writable by agents, and its scripts ran as root unseen.
 - **`trust-broker backup` and `check-backup`.** The check opens the copy with the recovery key, as a temporary user.
