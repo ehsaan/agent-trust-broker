@@ -6,6 +6,7 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run this with sudo: sudo $0" >&2; exit 1; }
 [[ $# -eq 0 || $* == --delete-vault ]] || { echo "Unknown option: $*" >&2; exit 1; }
+[[ ! -e /etc/trust-agents.conf ]] || { echo "First give the agents' folders back to you: sudo trust-broker agents --undo" >&2; exit 1; }
 TRUST_USER=$(systemctl show -p User --value trust-broker.service)
 if [[ ${1:-} == --delete-vault ]]; then
     read -rp "This deletes all stored secrets for good. Type DELETE to continue: " answer

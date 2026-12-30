@@ -56,7 +56,7 @@ caddy_sites() {   # caddy_sites on|off
 	}"
     [[ -d $CADDY/trust.d ]] || return 1
     if [[ -z $MCP_DOMAIN ]]; then
-        rm -f "$CADDY/trust.d/mcp.caddy"
+        rm -f "${CADDY:?}/trust.d/mcp.caddy"
     else
         # Each request matches the first block that fits. The header tells the broker where it came
         # from; Caddy replaces any value that the caller sent.
@@ -98,7 +98,7 @@ $LOGIN_DOMAIN {
 }
 EOF
     else
-        rm -f "$CADDY/trust.d/login.caddy"
+        rm -f "${CADDY:?}/trust.d/login.caddy"
     fi || return 1
     caddy validate --config "$CADDY/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || return 1
     systemctl restart caddy      # not reload: this also drops open connections
@@ -106,7 +106,7 @@ EOF
 
 turn_off() {   # turn_off [remember]
     # The broker first: this takes effect at once, whatever happens next.
-    rm -f "$ON_FILE" || bad "could not remove $ON_FILE"
+    rm -f "${ON_FILE:?}" || bad "could not remove $ON_FILE"
     if [[ ${1:-} == remember ]]; then
         touch "$OFF_ROOT" || bad "could not write $OFF_ROOT"
         [[ -e $OFF_BUTTON ]] || install -m 600 -o "$TRUST_USER" -g "$TRUST_USER" /dev/null "$OFF_BUTTON" || bad "could not write $OFF_BUTTON"
@@ -150,12 +150,12 @@ PROVISIONED=""
 provision() {   # sets PROVISIONED. Pocket ID has an admin key only while this runs.
     local key result
     key=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    trap 'rm -f "$RUN/trust-login.env"' EXIT
+    trap 'rm -f "${RUN:?}/trust-login.env"' EXIT
     ( umask 077; echo "STATIC_API_KEY=$key" > "$RUN/trust-login.env" ) || return 1
     systemctl restart trust-login.socket trust-login.service && wait_login \
         && PROVISIONED=$(PROVISION_KEY=$key python3 -I "$APP/web/provision.py" "$LOGIN_SOCK" "https://$MCP_DOMAIN/mcp" "$@")
     result=$?
-    rm -f "$RUN/trust-login.env"
+    rm -f "${RUN:?}/trust-login.env"
     systemctl restart trust-login.service && wait_login && return "$result"
 }
 
@@ -184,7 +184,7 @@ turn_on() {
         turn_off >/dev/null
         die "Caddy refused the new sites, so web access is off. See: caddy validate --config $CADDY/Caddyfile"
     fi
-    rm -f "$OFF_ROOT" "$OFF_BUTTON"
+    rm -f "${OFF_ROOT:?}" "${OFF_BUTTON:?}"
     jq '{subject}' <<< "$PROVISIONED" | put "$ON_FILE" || die "could not write $ON_FILE"
     status
     show_secret

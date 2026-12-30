@@ -1,5 +1,5 @@
 """The update and backup commands, with systemd and the users left out."""
-import os, subprocess, sys
+import getpass, os, re, subprocess, sys
 from pathlib import Path
 
 import pytest
@@ -100,3 +100,135 @@ def test_backup_data(tmp_path):
         "TRUST_KEY_FILE": str(tmp_path / "key")})
     from broker.vault import check_copy
     assert check_copy(r.stdout, key) == (["ssn"], [])
+
+
+def test_deletes_stop_at_an_empty_variable():
+    scripts = [ROOT / "admin/agents", *(f for d in (".", "admin", "web", "clients") for f in (ROOT / d).glob("*.sh"))]
+    for f in scripts:
+        for line in f.read_text().split("\n"):
+            for command in re.findall(r"\brm(?:dir)? [^;&|]*", line.split("#")[0]):
+                assert not re.search(r"\$(\w|\{\w+\})", command), f"{f.name}: {line}"
+
+
+STUBS = {
+    "runuser": 'shift 3; exec "$@"', "chown": "", "setfacl": "", "visudo": "", "pgrep": "exit 1",
+    "getent": 'echo "x:x:1:1::$T/home/me:/bin/bash"', "useradd": 'mkdir -p "$T/home/agents"',
+    "id": '[[ $1 != agents ]] || exit $([[ -d $T/home/agents ]]; echo $?); case $1 in -Gn) echo agents ;; *) exec /usr/bin/id "$@" ;; esac',
+    "sudo": '[[ $1 == -u ]] || exit 1; shift 3; exec "$@"',
+    "trust-broker": 'if [[ $1 == status ]]; then echo "agents:   claude-code"; else echo tb_new; fi',
+}
+
+
+@pytest.fixture
+def agents(tmp_path):
+    """The set-up in a temporary folder, with one user playing both. The checks of real rights at the end are left out."""
+    t = tmp_path
+    for d in ("bin", "keep", "opt", "etc", "srv", "home/me/.claude/projects"):
+        (t / d).mkdir(parents=True)
+    for name, body in STUBS.items():
+        (t / "bin" / name).write_text(f"#!/bin/bash\n{body}\n")
+        (t / "bin" / name).chmod(0o755)
+    (t / "opt/connect.sh").write_text(f'read -r x; echo "$1 $x $3" >> {t}/connected\n')
+    (t / "etc/trust.env").write_text("MCP_PORT=1234\n")
+    paths = (("/home/agents", f"{t}/home/agents"), ("/srv/", f"{t}/srv/"), ("/etc/trust-agents.conf", f"{t}/agents.conf"),
+             ("/etc/sudoers.d/", f"{t}/etc/"), ("/usr/local/bin/", f"{t}/bin/"),
+             ("/var/lib/trust-source", f"{t}/keep"), ("/etc/trust-broker/trust.env", f"{t}/etc/trust.env"),
+             ("/opt/trust-broker/clients", f"{t}/opt"), ("export PATH=", f"export PATH={t}/bin:"), ("PATH=/", f"PATH={t}/bin:/"),
+             ("[[ $EUID -eq 0 ]]", "true"), ("[[ $(id -un) != agents ]]", "true"))
+    (t / "admin").mkdir()
+    for name in ("agents", "setup-agents.sh"):
+        s = (ROOT / "admin" / name).read_text()
+        if name == "setup-agents.sh":
+            s = s[:s.index("closed=1")] + s[s.index("cat <<EOF\n\nNext"):]
+        for old, new in paths:
+            s = s.replace(old, new)
+        (t / "admin" / name).write_text(s)
+    env = {"PATH": f"{t}/bin:/usr/bin:/bin", "T": str(t), "SUDO_USER": getpass.getuser(), "HOME": f"{t}/home/me",
+           "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a"}
+
+    def call(*args, code=0, cwd=t):
+        r = subprocess.run(list(map(str, args)), capture_output=True, text=True, env=env, cwd=cwd, timeout=30, stdin=subprocess.DEVNULL)
+        assert r.returncode == code, r.stdout + r.stderr
+        return r.stdout + r.stderr
+    dev = t / "home/me/projects/broker"
+    (dev / "admin").mkdir(parents=True)
+    (dev / ".venv/bin").mkdir(parents=True)
+    (dev / ".venv/bin/pytest").write_text(f"#!{dev}/.venv/bin/python\n")
+    for f in ("setup-trust.sh", "trust.conf", "admin/setup-agents.sh"):
+        (dev / f).write_text("one\n")
+    (dev / ".gitignore").write_text("trust.conf\n.venv\n")
+    call("git", "init", "-q", "-b", "main", dev)
+    call("git", "-C", dev, "add", "-A")
+    call("git", "-C", dev, "commit", "-qm", "first")
+    key = re.sub("[^A-Za-z0-9]", "-", str(dev))
+    (t / "home/me/.claude/projects" / key).mkdir()
+    (t / "home/me/.claude/projects" / key / "talk.jsonl").write_text("talk")
+    (t / "home/me/.claude/.credentials.json").write_text("login")
+    (t / "home/me/.claude/settings.json").write_text(f'"{t}/home/me/x"')
+    return t, dev, call
+
+
+def test_agents_setup_release_and_undo(agents):
+    t, dev, call = agents
+    setup, release = t / "admin/setup-agents.sh", t / "srv/trust-release"
+    claude = t / "home/me/.local/share/claude/versions/1.2"
+    claude.parent.mkdir(parents=True)
+    claude.write_text("program")
+    (t / "home/me/.local/bin").mkdir()
+    (t / "home/me/.local/bin/claude").symlink_to(claude)
+    call("bash", setup, dev)
+    home, seen = t / "home/agents", t / "home/agents/projects/broker"
+    assert (home / ".local/bin/claude").read_text() == "program"
+    assert (home / ".claude/projects" / re.sub("[^A-Za-z0-9]", "-", str(seen)) / "talk.jsonl").read_text() == "talk"
+    assert not (home / ".claude/.credentials.json").exists() and (home / ".claude/settings.json").read_text() == f'"{home}/x"'
+    assert (t / "connected").read_text() == "claude-code tb_new http://127.0.0.1:1234\n"
+    assert (t / "keep/folder").read_text() == f"{release}\n" and (release / "trust.conf").read_text() == "one\n"
+    assert f"{seen}/.venv/bin/python" in (dev / ".venv/bin/pytest").read_text()
+    assert dev.is_symlink() and dev.resolve() == seen and not seen.is_symlink()
+    old, = dev.parent.glob("broker.before-agents-*")
+    assert f"{dev}/.venv/bin/python" in (old / ".venv/bin/pytest").read_text() and (old / "setup-trust.sh").read_text() == "one\n"
+    call("bash", setup, dev)                                  # again: nothing twice
+    assert len((t / "agents.conf").read_text().split("\n")) == 2 and len((t / "connected").read_text().split("\n")) == 2
+
+    run = t / "bin/agents"
+    assert call(run, "pwd", "-P", cwd=dev / "admin").strip() == str(seen / "admin")
+    assert "up to date" in call(run, "release")
+    (dev / "setup-trust.sh").write_text("two\n")
+    assert "uncommitted" in call(run, "release") and (release / "setup-trust.sh").read_text() == "one\n"
+    call("git", "-C", dev, "commit", "-qam", "second \x1b[2K")
+    out = call(run, "release")
+    assert "second ?[2K" in out and (release / "setup-trust.sh").read_text() == "two\n"
+    call("git", "-C", dev, "commit", "-q", "--amend", "-m", "rewritten")
+    assert "rewritten" in call(run, "release", code=1)
+
+    call("bash", setup, "--undo")
+    assert (dev / "setup-trust.sh").exists() and release.exists() and home.exists() and not seen.exists() and not dev.is_symlink()
+    assert old.exists() and len(list(seen.parent.glob("broker.undone-*"))) == 1
+    assert not run.exists() and not (t / "agents.conf").exists()
+    assert f"{dev}/.venv/bin/python" in (dev / ".venv/bin/pytest").read_text()
+
+
+@pytest.mark.parametrize("line", ["\t", "\t/home/agents/projects/x", "/\t/", "/etc\t/home/agents/projects/x"])
+def test_agents_undo_refuses_a_damaged_list(agents, line):
+    t, dev, call = agents
+    (t / "home/agents").mkdir()
+    (t / "agents.conf").write_text(line + "\n")
+    assert "Nothing was changed" in call("bash", t / "admin/setup-agents.sh", "--undo", code=1)
+    assert (t / "agents.conf").exists() and dev.exists()
+
+
+def test_agents_setup_needs_a_commit(agents):
+    t, dev, call = agents
+    call("git", "-C", dev, "rm", "-q", "--cached", "admin/setup-agents.sh")
+    call("git", "-C", dev, "commit", "-qm", "without")
+    assert "Commit" in call("bash", t / "admin/setup-agents.sh", dev, code=1) and not (t / "home/agents").exists()
+
+
+def test_agents_setup_keeps_the_original_if_the_copy_differs(agents):
+    t, dev, call = agents
+    s = (t / "admin/setup-agents.sh").read_text()
+    changed = s.replace('-C "$part" -xf -', '-C "$part" --exclude=./trust.conf -xf -')
+    assert changed != s
+    (t / "admin/setup-agents.sh").write_text(changed)
+    assert "differs" in call("bash", t / "admin/setup-agents.sh", dev, code=1)
+    assert (dev / "trust.conf").exists() and not dev.is_symlink() and not (t / "agents.conf").exists()

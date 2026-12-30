@@ -15,7 +15,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 as_you() { if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then runuser -u "$SUDO_USER" -- "$@"; else "$@"; fi; }
 
 copy() {   # copy FOLDER NAME: read with your rights, so that a link cannot fetch a file of root's
-    rm -rf "${KEEP:?}/$2"
+    rm -rf "${KEEP:?}/${2:?}"
     install -d -m 700 "$KEEP" "$KEEP/$2"
     as_you tar -C "$1" --exclude=__pycache__ --exclude='*.pyc' -cf - "${FILES[@]}" \
         | tar -C "$KEEP/$2" --no-same-owner --no-same-permissions -xf - || die "Could not read the files in $1."
@@ -33,11 +33,11 @@ for line in sys.stdin.buffer:
 [[ $EUID -eq 0 ]] || die "Run this with sudo."
 if [[ ${1:-} == remember ]]; then   # used by the installer, when it is done
     if [[ $2 == "$KEEP/new" ]]; then     # already a copy, which only root can read
-        rm -rf "$KEEP/kept" && cp -a "$2" "$KEEP/kept"
+        rm -rf "${KEEP:?}/kept" && cp -a "$2" "${KEEP:?}/kept"
     else
         copy "$2" kept
     fi
-    rm -rf "$KEEP/current" && mv "$KEEP/kept" "$KEEP/current"
+    rm -rf "${KEEP:?}/current" && mv "${KEEP:?}/kept" "${KEEP:?}/current"
     printf '%s\n' "${TRUST_SOURCE:-$2}" > "$KEEP/folder"
     exit
 fi
@@ -67,6 +67,6 @@ else
 fi
 echo "This runs as root. Continue only if you expected every change. An agent may have made some of them."
 read -rp "Type yes to install: " answer
-[[ $answer == yes ]] || { rm -rf "$KEEP/new"; echo "Nothing was installed."; exit 1; }
+[[ $answer == yes ]] || { rm -rf "${KEEP:?}/new"; echo "Nothing was installed."; exit 1; }
 TRUST_SOURCE=$FROM bash "$KEEP/new/update-trust.sh" "${OPTIONS[@]}"
-rm -rf "$KEEP/new"
+rm -rf "${KEEP:?}/new"

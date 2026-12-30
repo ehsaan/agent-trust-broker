@@ -52,7 +52,7 @@ write_file() {
         cp -a "$path" "$path.bak.$(date +%Y%m%d-%H%M%S)"
     fi
     install -m "$mode" "$tmp" "$path"
-    rm -f "$tmp"
+    rm -f "${tmp:?}"
 }
 
 wait_for() {   # SECONDS COMMAND...
@@ -151,56 +151,56 @@ step "3/7 Program"
 
 # A copy owned by root, so that programs running as you cannot change it.
 install -d -m 755 "$APP"
-rm -rf "$APP/new"
+rm -rf "${APP:?}/new"
 install -d -m 755 "$APP/new"
 ( cd "$SRC" && find broker browser_worker clients web admin -type f ! -path '*/__pycache__/*' -exec install -D -m 644 {} "$APP/new/{}" \; )
 install -m 644 "$SRC/requirements.txt" "$APP/new/requirements.txt"
 
 if [[ ! -x $APP/venv/bin/python ]] || ! cmp -s "$APP/new/requirements.txt" "$APP/requirements.txt"; then
-    rm -rf "$APP/venv.new"
+    rm -rf "${APP:?}/venv.new"
     python3 -m venv "$APP/venv.new"
     # Every package must match the hash in requirements.txt.
     "$APP/venv.new/bin/python" -m pip install -q --disable-pip-version-check --no-cache-dir \
         --only-binary :all: --require-hashes -r "$APP/new/requirements.txt" \
         || die "Could not install the Python packages. The installed version was not changed."
-    rm -rf "$APP/venv"
+    rm -rf "${APP:?}/venv"
     mv "$APP/venv.new" "$APP/venv"
 fi
 if [[ $(cat "$APP/browser/VERSION" 2>/dev/null) != "$BROWSER_VERSION $BROWSER_SHA256" ]]; then
     zip=$(mktemp)
     curl -fsS --max-time 600 -o "$zip" "$BROWSER_URL" || die "Could not download the browser."
     sha256sum --quiet -c <<< "$BROWSER_SHA256  $zip" >/dev/null 2>&1 \
-        || { rm -f "$zip"; die "The browser download does not match its expected hash. Nothing was changed."; }
-    rm -rf "$APP/browser.new"
+        || { rm -f "${zip:?}"; die "The browser download does not match its expected hash. Nothing was changed."; }
+    rm -rf "${APP:?}/browser.new"
     install -d -m 755 "$APP/browser.new"
     python3 -m zipfile -e "$zip" "$APP/browser.new"
-    rm -f "$zip"
+    rm -f "${zip:?}"
     mv "$APP/browser.new"/chrome-headless-shell-linux64/* "$APP/browser.new/"
-    rmdir "$APP/browser.new/chrome-headless-shell-linux64"
+    rmdir "${APP:?}/browser.new/chrome-headless-shell-linux64"
     chmod -R u=rwX,go=rX "$APP/browser.new"
     chmod 755 "$APP/browser.new/chrome-headless-shell"      # zipfile does not keep permissions
     echo "$BROWSER_VERSION $BROWSER_SHA256" > "$APP/browser.new/VERSION"
-    rm -rf "$APP/browser"
+    rm -rf "${APP:?}/browser"
     mv "$APP/browser.new" "$APP/browser"
 fi
 if missing=$(ldd "$APP/browser/chrome-headless-shell" | grep "not found"); then
     warn "The browser needs system libraries that are not installed:"$'\n'"$missing"
 fi
 if [[ $WEB_ACCESS == yes && $(cat "$APP/pocket-id/VERSION" 2>/dev/null) != "$LOGIN_VERSION $LOGIN_SHA256" ]]; then
-    rm -rf "$APP/pocket-id.new"
+    rm -rf "${APP:?}/pocket-id.new"
     install -d -m 755 "$APP/pocket-id.new"
     curl -fsSL --max-time 600 -o "$APP/pocket-id.new/pocket-id" "$LOGIN_URL" || die "Could not download Pocket ID."
     sha256sum --quiet -c <<< "$LOGIN_SHA256  $APP/pocket-id.new/pocket-id" >/dev/null 2>&1 \
-        || { rm -rf "$APP/pocket-id.new"; die "The Pocket ID download does not match its expected hash. Nothing was changed."; }
+        || { rm -rf "${APP:?}/pocket-id.new"; die "The Pocket ID download does not match its expected hash. Nothing was changed."; }
     chmod 755 "$APP/pocket-id.new/pocket-id"
     echo "$LOGIN_VERSION $LOGIN_SHA256" > "$APP/pocket-id.new/VERSION"
-    rm -rf "$APP/pocket-id"
+    rm -rf "${APP:?}/pocket-id"
     mv "$APP/pocket-id.new" "$APP/pocket-id"
 fi
-rm -rf "$APP/broker" "$APP/browser_worker" "$APP/clients" "$APP/web" "$APP/admin"
+rm -rf "${APP:?}/broker" "${APP:?}/browser_worker" "${APP:?}/clients" "${APP:?}/web" "${APP:?}/admin"
 mv "$APP/new/broker" "$APP/new/browser_worker" "$APP/new/clients" "$APP/new/web" "$APP/new/admin" "$APP/new/requirements.txt" "$APP/"
-chmod 755 "$APP/web/web-access.sh" "$APP/admin/update.sh" "$APP/admin/backup.sh" "$APP/clients/connect.sh"
-rm -rf "$APP/new"
+chmod 755 "$APP/web/web-access.sh" "$APP/admin/update.sh" "$APP/admin/backup.sh" "$APP/admin/setup-agents.sh" "$APP/clients/connect.sh"
+rm -rf "${APP:?}/new"
 ( cd "$APP" && venv/bin/python -m compileall -q broker browser_worker )
 ok "installed in $APP, with browser $BROWSER_VERSION"
 
@@ -550,6 +550,7 @@ set -euo pipefail
 case \${1:-} in
     web) shift; exec $APP/web/web-access.sh "\$@" ;;
     update) shift; exec $APP/admin/update.sh "\$@" ;;
+    agents) shift; exec $APP/admin/setup-agents.sh "\$@" ;;
     backup|check-backup) exec $APP/admin/backup.sh "\$@" ;;
     backup-data) shift; set -- backup ;;
 esac
@@ -611,11 +612,11 @@ if ! grep -qxF "$CADDY_IMPORT" "$CADDYFILE"; then
     candidate=$(mktemp "$CADDYFILE.XXXXXX")
     { cat "$CADDYFILE"; printf '\n%s\n' "$CADDY_IMPORT"; } > "$candidate"
     if ! caddy validate --config "$candidate" --adapter caddyfile >/dev/null 2>&1; then
-        rm -f "$candidate"
+        rm -f "${candidate:?}"
         die "The new Caddy configuration is not valid. $CADDYFILE was not changed."
     fi
     write_file "$CADDYFILE" 644 < "$candidate"
-    rm -f "$candidate"
+    rm -f "${candidate:?}"
 fi
 caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 \
     || die "Caddy's configuration is not valid. See: caddy validate --config $CADDYFILE"

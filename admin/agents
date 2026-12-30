@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# Runs a program as the agents' user, who has no sudo and cannot read your files. Installed by setup-agents.sh.
+#   agents claude              Claude Code, in the shared folder (or the one you are in, if it is shared)
+#   agents gemini | git ... | bash | ANY COMMAND
+#   agents release             copy the committed changes on 'main' to the release folder
+
+set -euo pipefail
+CONF=/etc/trust-agents.conf        # one shared folder per line: FOLDER <tab> where agents see it
+RELEASE=/srv/trust-release
+AS=(sudo -u agents --)
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+plain() { LC_ALL=C sed 's/[[:cntrl:]]/?/g'; }    # commit messages come from agents
+
+[[ $(id -un) != agents ]] || die "This is already the agents' user. Run the program itself."
+[[ $# -gt 0 ]] || { sed -n '3,6s/^# *//p' "$0"; exit 1; }
+[[ -r $CONF ]] || die "Not set up. Run: sudo trust-broker agents"
+IFS=$'\t' read -r _ DEV < "$CONF"
+[[ -n $DEV ]] || die "$CONF is damaged."
+
+if [[ $1 != release ]]; then
+    dir=$DEV
+    while IFS=$'\t' read -r folder seen; do
+        [[ -n $folder && -n $seen ]] || continue
+        [[ $PWD/ != "$folder"/* ]] || dir=$seen${PWD#"$folder"}
+        [[ $PWD/ != "$seen"/* ]] || dir=$PWD
+    done < "$CONF"
+    exec "${AS[@]}" /usr/bin/env -C "$dir" HOME=/home/agents COLORTERM="${COLORTERM:-}" \
+        PATH=/home/agents/.local/bin:/usr/local/bin:/usr/bin:/bin "$@"
+fi
+
+[[ -d $RELEASE ]] || die "$RELEASE does not exist."
+tmp=$(mktemp -d)
+[[ -n $tmp && -d $tmp ]] || die "Could not create a temporary folder."
+trap 'rm -f -- "${tmp:?}/main.bundle"; rmdir -- "${tmp:?}"' EXIT
+# The agents' user packs the changes, and you unpack them. So nothing in the agents' folder, such as a Git hook, runs as you.
+"${AS[@]}" /usr/bin/git -C "$DEV" bundle create -q - main > "$tmp/main.bundle" || die "Could not read 'main' in $DEV."
+[[ -z $("${AS[@]}" /usr/bin/git -C "$DEV" status --porcelain) ]] || echo "Note: uncommitted changes are not included."
+git() { command git -C "$RELEASE" "$@"; }
+[[ -d $RELEASE/.git ]] || git init -q -b main
+git -c fetch.fsckObjects=true fetch -q "$tmp/main.bundle" +main:refs/remotes/agents/main
+if ! git rev-parse -q --verify HEAD >/dev/null; then
+    git reset -q --hard agents/main
+    echo "Created $RELEASE at $(git log -1 --format='%h %s' | plain)"
+elif [[ $(git rev-parse HEAD) == "$(git rev-parse agents/main)" ]]; then
+    echo "$RELEASE is up to date."
+    exit
+else
+    git merge-base --is-ancestor HEAD agents/main || die "'main' was rewritten since the last release. Nothing was changed."
+    git log --format='%h %an: %s' HEAD..agents/main | while IFS= read -r line; do plain <<< "$line"; done
+    git diff --stat HEAD agents/main | while IFS= read -r line; do plain <<< "$line"; done
+    git merge -q --ff-only agents/main
+    echo "Copied to $RELEASE."
+fi
+echo "To review every change and install it: sudo trust-broker update"

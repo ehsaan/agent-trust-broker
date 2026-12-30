@@ -109,11 +109,21 @@ needs a random address, given to your signed-in chat, that works once and for 10
 | `sudo trust-broker scan FOLDER` | List files that contain a stored value. Does not look inside PDF, Office or zip files |
 | `sudo trust-broker update --repin-model` | Trust the model again after updating it in Ollama |
 | `sudo trust-broker update` | Install the source folder, after showing what changed. Goes back if the new version fails. Also applies `trust.conf` |
+| `sudo trust-broker agents FOLDER` | Give agents their own Linux user, see below. `--share FOLDER` adds a folder, `--undo` goes back |
+| `agents claude`, `agents release` | Start an agent as that user; copy finished changes on `main` to `/srv/trust-release` |
 | `sudo trust-broker backup FILE` / `check-backup FILE` | Copy the encrypted vault and the policy, or check that your recovery key opens a copy |
 | `sudo ./uninstall-trust.sh` | Remove it |
 | `journalctl -u trust-broker -u trust-worker -u trust-login -e` | Log |
 
 Restarting the broker drops waiting requests and filled documents, and signs you out of the approval site.
+
+## A separate user for agents
+
+`sudo trust-broker agents ~/projects/trust-manager` creates the user `agents`, without sudo or a password. It cannot open your
+home folder. The files move to `/home/agents/projects/trust-manager`. Your old path becomes a link to them, so you can still edit
+them there, and the original is kept as `trust-manager.before-agents-DATE`. Run Git there with `agents git`, and do not run programs from it as yourself. Updates are installed from
+`/srv/trust-release`, which agents cannot write to. `trust.conf` moves there too. All agents share this user, so they can still
+use each other's tokens.
 
 ## Backup and recovery
 
