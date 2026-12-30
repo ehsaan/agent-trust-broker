@@ -1,5 +1,5 @@
 """The owner's website: passkey sign-in, approvals, entering secrets, history."""
-import hashlib, json, logging, secrets, time, unicodedata
+import base64, hashlib, json, logging, secrets, time, unicodedata
 from pathlib import Path
 
 import webauthn
@@ -16,7 +16,9 @@ from .config import Config
 from .engine import Engine
 from .policy import Denied
 from .push import Push
+from .uploads import MAX_BYTES
 from .vault import Vault
+from .worker import WorkerFailed
 
 log = logging.getLogger("trust.approvals")
 STATIC = Path(__file__).parent / "static"
@@ -88,14 +90,18 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         if sessions.get(http.cookies.get(COOKIE, ""), 0) < time.time():
             raise Refused("sign in first", 401)
 
-    async def body(http: Http) -> dict:
+    async def raw_body(http: Http, limit: int) -> bytes:
         if http.headers.get("origin") != config.origin:
             raise Refused("wrong origin", 403)
         raw = bytearray()
         async for chunk in http.stream():
             raw += chunk
-            if len(raw) > MAX_BODY:
+            if len(raw) > limit:
                 raise Refused("too large", 413)
+        return bytes(raw)
+
+    async def body(http: Http) -> dict:
+        raw = await raw_body(http, MAX_BODY)
         try:
             data = json.loads(raw)
         except ValueError:
@@ -198,6 +204,8 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
             "orphans": sorted(stored - set(engine.policy.items)),
             "documents": [{"id": k, **{n: d[n] for n in ("name", "client", "items", "until")}}
                           for k, d in reversed(engine.documents.items())],
+            "forms": [{"id": k, "name": d["name"], "fields": len(d["fields"]), "until": d["until"]}
+                      for k, d in engine.uploads.owned().items()],
             "web": engine.web.on if config.login_domain else None, "grants": vault.grants(), "history": audit.recent(), "push_key": push.public_key})
 
     # Approving
@@ -278,6 +286,27 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
         return Response(d["data"], media_type="application/octet-stream",
                         headers={"Content-Disposition": f'attachment; filename="{d["name"]}"'})
 
+    # Blank PDF forms, for agents to fill in
+    async def add_form(http):
+        signed_in(http)
+        name = http.query_params.get("name", "").strip()[:100]
+        data = await raw_body(http, MAX_BYTES)
+        try:
+            found = await engine.worker.call("pdf/inspect", pdf=base64.b64encode(data).decode())
+        except WorkerFailed as e:
+            raise Refused(str(e)) from None
+        if not found["fields"]:
+            raise Refused("this PDF has no fields to fill in; it may be a scan")
+        engine.uploads.add_owned(name or "form.pdf", data, found["fields"])
+        audit.write("form uploaded", name=name, fields=len(found["fields"]))
+        return {"ok": True}
+
+    async def delete_form(http):
+        signed_in(http)
+        if not engine.uploads.remove_owned(text(await body(http), "id")):
+            raise Refused("this form has expired", 404)
+        return {"ok": True}
+
     def api(handler):
         async def run(http):
             try:
@@ -303,7 +332,7 @@ def create(config: Config, vault: Vault, engine: Engine, audit: Audit, push: Pus
              "login/finish": login_finish, "logout": logout, "approve/start": approve_start,
              "approve/finish": approve_finish, "deny": deny, "revoke": revoke, "items/set": set_item,
              "items/delete": delete_item, "push": subscribe,
-             "web/off": web_off}
+             "web/off": web_off, "forms/add": add_form, "forms/delete": delete_form}
     return Starlette(routes=[
         *(Route(path, file(*f)) for path, f in FILES.items()),
         Route("/api/state", api(state)),

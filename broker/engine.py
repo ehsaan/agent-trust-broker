@@ -11,6 +11,7 @@ from .actions import api, derive, document, form
 from .assessor import Assessor, Verdict
 from .audit import Audit
 from .policy import Decision, Denied, Policy
+from .uploads import Uploads
 from .vault import Vault
 from .web import WebAccess
 from .worker import Worker, WorkerFailed
@@ -75,6 +76,7 @@ class Engine:
         self.notify = notify or (lambda: None)
         self.worker, self.web = worker, web
         self.requests: dict[str, Request] = {}
+        self.uploads = Uploads()               # blank forms
         self.documents: dict[str, dict] = {}   # filled documents, for the owner only
         self.recent: dict[str, deque] = defaultdict(deque)
         self.tasks: set[asyncio.Task] = set()

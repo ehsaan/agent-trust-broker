@@ -200,3 +200,9 @@ There is no button to turn it on.
 - **Pocket ID is set up by the installer,** before it is public, because its first visitor becomes the admin. It has no admin
   key afterwards, and its admin pages are open only to your network.
 - **Access tokens last 10 minutes,** because the broker cannot see that Pocket ID has withdrawn one.
+
+## Added after phase 4
+
+- **PDF forms from web chats.** Claude sends the form from its code sandbox to a one-time address. The sandbox's addresses are
+  not published, so Caddy lets everyone use that one path while web access is on; the address itself is the permission.
+  Otherwise the owner uploads the blank form on the approval site, and `list_documents` gives its name and fields. The rest is `fill_document` as before: approval, then a download for the owner only.

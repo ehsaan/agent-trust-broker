@@ -86,7 +86,16 @@ The approval site also has a **Turn off web access** button, for when you are aw
 Who can reach what: `LOGIN_DOMAIN` is open to everyone, but its admin pages only to your network. `MCP_DOMAIN` answers only
 your network and the addresses in `WEB_ALLOW`, which are Anthropic's. All Claude users share those addresses, so the login
 is what identifies you. Tokens for local agents are refused from the internet. You approve every web request with your passkey.
-Web chats cannot send PDF files; text documents work.
+
+**PDF forms in a web chat:** attach the blank form to the chat and ask Claude to fill it in with the trust broker. Claude
+sends it from its code sandbox to a one-time address. For that, turn on code execution in Claude's settings and allow the
+domain `MCP_DOMAIN` for it. Approve on your phone, then download the result from the approval site.
+
+If your Claude plan does not let you allow a domain, upload the blank form on the approval site under "PDF forms" instead.
+Those are kept in memory for 24 hours, and any agent whose `actions` include `fill_document` can use them.
+
+The sandbox's addresses are not published, so while web access is on, `MCP_DOMAIN` accepts file uploads from everyone. That
+needs a random address, given to your signed-in chat, that works once and for 10 minutes. Nothing else there is open.
 
 ## Commands
 

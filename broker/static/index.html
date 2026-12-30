@@ -29,6 +29,10 @@
   <section><h2>Waiting for you</h2><div id="waiting"></div>
     <button id="push" class="quiet" hidden>Turn on notifications</button></section>
   <section id="ready" hidden><h2>Documents to download</h2><div id="documents"></div></section>
+  <section><h2>PDF forms</h2><p>Upload a blank form here, then ask Claude to fill it in. Agents see its name and fields, not the form. Kept for 24 hours.</p>
+    <div id="forms"></div>
+    <form id="addform"><label>Blank PDF, at most 10 MB <input type="file" name="file" accept="application/pdf,.pdf" required></label>
+      <button>Upload</button></form></section>
   <section><h2>Private items</h2><p>Values can be replaced or deleted here, but never shown.</p><div id="items"></div></section>
   <section><h2>Remembered approvals</h2><div id="grants"></div></section>
   <section id="web" hidden><h2>Internet access</h2><p id="webstate"></p>

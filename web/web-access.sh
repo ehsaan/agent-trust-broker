@@ -42,6 +42,17 @@ caddy_sites() {   # caddy_sites on|off
 		reverse_proxy 127.0.0.1:$MCP_PORT {
 			header_up X-Trust-Remote web
 		}
+	}
+	# Claude's code sandbox sends files from addresses that Anthropic does not list. The random
+	# one-time address is the permission; nothing else is open to everyone.
+	@upload {
+		method PUT
+		path_regexp ^/documents/[A-Za-z0-9_-]{32}\$
+	}
+	handle @upload {
+		reverse_proxy 127.0.0.1:$MCP_PORT {
+			header_up X-Trust-Remote upload
+		}
 	}"
     [[ -d $CADDY/trust.d ]] || return 1
     if [[ -z $MCP_DOMAIN ]]; then

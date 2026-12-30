@@ -60,7 +60,6 @@ async def test_only_the_right_login_counts(http, vault):
     for name in ("claude", "laptop", "web"):   # broker tokens are not accepted from the internet
         assert (await hello(http, vault.add_client(name), INTERNET)).status_code == 401
     assert (await hello(http, vault.add_client("web"))).status_code == 401   # a web client has no token at all
-    assert (await http.put("/documents/x", headers=INTERNET, content=b"x")).status_code == 401
 
 
 async def test_claude_can_find_the_login(http):

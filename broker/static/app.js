@@ -128,6 +128,12 @@ async function refresh() {
       + `Available until ${new Date(d.until * 1000).toLocaleTimeString()}.`), link);
     return card;
   }), "None.");
+  if (changed("forms", s.forms)) fill("forms", s.forms.map((f) => {
+    const card = el("div", undefined, "card"), row = el("div", undefined, "row");
+    card.append(el("h3", f.name), el("div", `${f.fields} fields. Available until ${new Date(f.until * 1000).toLocaleString()}.`));
+    row.append(button("Delete", "bad", async () => { await call("forms/delete", { id: f.id }); await refresh(); say(`Deleted ${f.name}.`); }));
+    card.append(row); return card;
+  }), "None yet.");
   if (changed("grants", s.grants)) fill("grants", s.grants.map((g) => {
     const card = el("div", undefined, "card");
     card.append(el("h3", `${g.client}: ${g.item}`), el("div", g.dest));
@@ -148,6 +154,19 @@ async function refresh() {
 
 $("login").onclick = () => attempt($("login"), async () => { await usePasskey("login", {}); await refresh(); });
 $("logout").onclick = () => attempt($("logout"), async () => { await call("logout", {}); show(false); });
+$("addform").onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target, file = form.file.files[0];
+  attempt(form.querySelector("button"), async () => {
+    if (file.size > 10 * 2 ** 20) throw new Error("The file is larger than 10 MB.");
+    say("Uploading...");
+    const r = await fetch("/api/forms/add?name=" + encodeURIComponent(file.name), { method: "POST", body: file,
+      headers: { "Content-Type": "application/pdf" } });
+    if (r.status === 401) show(false);
+    if (!r.ok) throw new Error((await r.json()).error);
+    form.reset(); await refresh(); say(`Uploaded ${file.name}. Ask Claude to fill it in.`);
+  });
+};
 $("weboff").onclick = () => attempt($("weboff"), async () => {
   if (!confirm("Turn off web access? You can only turn it on again on the server.")) return;
   await call("web/off", {}); await refresh(); say("Web access is off.");
