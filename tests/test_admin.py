@@ -321,3 +321,14 @@ def test_help(command):
         assert command(name, "x")[1].startswith("RUN"), name
     known = set(re.findall(r'add_parser\("([a-z-]+)"', (ROOT / "broker/__main__.py").read_text())) | {"client-add", "client-remove", "passkey-remove", "scan"}
     assert known - {"serve"} <= listed and max(map(len, text.split("\n"))) <= 110
+
+
+def test_menu_ends_with_an_agent_session(menu, tmp_path):
+    for name, command in (("claude", "agents claude"), ("resume", "agents claude --resume")):
+        for go in (lambda **k: menu(keys=f"{name}\ndeploy\n", **k), lambda **k: menu(name, **k)):
+            ran, out = go()
+            assert ran == [command]                                   # nothing after it, so no password prompt
+            assert out.index("Do not type your password") < out.index("$ ") < out.index("The menu is closed")
+            assert go(fail=command, code=1)[0] == [command]           # also when it ends with an error
+    (tmp_path / "bin/agents").unlink()
+    assert "no user of their own" in menu("claude", code=1)[1]

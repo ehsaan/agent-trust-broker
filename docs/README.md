@@ -15,13 +15,16 @@ trust-menu deploy     # or do one thing directly
 | Name | What it does |
 |---|---|
 | `deploy` | Installs finished changes, after showing them |
-| `claude`, `resume` | Starts Claude Code as the agents' user, or continues an earlier conversation |
+| `claude`, `resume` | Starts Claude Code as the agents' user, or continues an earlier conversation. Closes the menu |
 | `status` | Agents, passkeys, stored values, services and web access |
 | `log` | The last 60 lines of the log |
 | `policy` | Edits what agents may do, checks it, and offers to restart the broker |
 | `web` | Turns web access on or off |
 | `passkey` | Gives a one-time code for adding a passkey |
 | `backup`, `check` | Makes a backup in `~/trust-backups`, or checks the newest one |
+
+**Do not type your password in a window where an agent has run.** The agent controls that window while it runs, and could
+imitate its own end and a password prompt. Open a new window instead, also after `agents claude`.
 
 Use this installed command, never a copy in a folder that agents can change: it leads to your sudo password.
 

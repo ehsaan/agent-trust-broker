@@ -24,8 +24,16 @@ deploy() {   # stops if the release fails, so that an older one is not installed
     if [[ -x $AGENTS ]]; then run "$AGENTS" release || return; fi
     run sudo "$BROKER" update
 }
-claude() { run "$AGENTS" claude; }
-resume() { run "$AGENTS" claude --resume; }
+session() {   # ends the menu: an agent controls this window while it runs, and could imitate the menu or a password prompt
+    local code
+    [[ -x $AGENTS ]] || { echo "Agents have no user of their own yet. See: trust-broker help"; return 1; }
+    echo "Do not type your password in this window from now on, even if Claude seems to have closed. Use a new window for that."
+    run "$AGENTS" "$@"; code=$?
+    printf '\nThe menu is closed. Close this window too, and open a new one for anything that needs your password.\n'
+    exit "$code"
+}
+claude() { session claude; }
+resume() { session claude --resume; }
 status() {
     run sudo "$BROKER" status
     echo
@@ -67,7 +75,7 @@ check() {
 log() { run sudo journalctl -u trust-broker -u trust-worker -u trust-login -n 60 --no-pager; }
 
 NAMES=(deploy claude resume status log policy web passkey backup check)
-TEXTS=("Install finished changes, after showing them" "Start Claude Code as the agents' user" "Continue an earlier conversation"
+TEXTS=("Install finished changes, after showing them" "Start Claude Code as the agents' user, and close the menu" "The same, with an earlier conversation"
        "Status: agents, passkeys, values, services" "Show the log" "Edit the policy: what agents may do"
        "Turn web access on or off" "Add a passkey: get a one-time code" "Make a backup" "Check the newest backup")
 
