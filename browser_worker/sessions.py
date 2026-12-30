@@ -12,6 +12,9 @@ MAX_SESSIONS = 6
 MAX_ACTIONS = 300
 IDLE_SECONDS = 20 * 60   # longer than an approval may take
 MAX_SECONDS = 60 * 60
+# Once a private value is filled in, stored values are masked in what the agent sees. Text that the agent supplied
+# would then show which guesses are right, so a session that holds a private value allows only this much of it.
+MAX_TYPED, MAX_TYPED_DIGITS = 4000, 200
 ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic",
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"]   # only the proxy looks up names
 
@@ -62,9 +65,37 @@ class Session:
         self.actions = 0
         self.filled: list[tuple] = []   # (element, ref, item) still on the page
         self.had_secret = False
+        self.document = None            # the page that was filled in; it stays locked
+        self.typed = self.digits = 0
 
-    async def on_page(self) -> list[tuple]:
-        """Filled fields that are still showing. A new page or step empties this."""
+    def count(self, text: str):
+        self.typed += len(text)
+        self.digits += sum(c.isdigit() for c in text)
+
+    def check_typed(self):
+        """Depends only on how much was typed, never on whether it matches a stored value."""
+        if self.typed > MAX_TYPED or self.digits > MAX_TYPED_DIGITS:
+            raise WorkerError("too much text was typed in this session to use private values in it. "
+                              "Open the page again, and type only what the form needs")
+
+    async def _document(self):
+        return await self.page.evaluate("() => performance.timeOrigin")   # differs for each page load
+
+    async def locked(self) -> bool:
+        """The owner approved the form as it was, so it stays locked until another page has loaded,
+        also while the filled fields are hidden or replaced."""
+        if self.document is None:
+            return False
+        try:
+            if await self._document() == self.document:
+                return True
+        except Error:
+            return True   # not certain, so locked
+        self.document = None
+        return False
+
+    async def on_page(self):
+        """Forget filled fields that are gone."""
         still = []
         for entry in self.filled:
             try:
@@ -73,14 +104,6 @@ class Session:
             except Error:
                 pass
         self.filled = still
-        visible = []
-        for entry in still:
-            try:
-                if await entry[0].is_visible():
-                    visible.append(entry)
-            except Error:
-                pass
-        return visible
 
     def find(self, ref: str):
         if not isinstance(ref, str) or not re.fullmatch(r"(f\d{1,4})?e\d{1,6}", ref):
@@ -111,6 +134,7 @@ class Session:
 
     async def describe(self, refs: list[str]) -> tuple[dict, list]:
         """What the owner approves: the page, the fields to fill, and everything else in the form."""
+        self.check_typed()
         await self.on_page()   # forget fields of an earlier page
         fields, elements = [], []
         for ref in refs:
@@ -230,6 +254,7 @@ class Browser:
         context.on("page", lambda other: asyncio.ensure_future(other.close()))   # no pop-ups
         id = secrets.token_urlsafe(18)
         self.sessions[id] = s = Session(context, page, proxy)
+        s.count(url)
         async with s.lock:
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=30000)
@@ -247,12 +272,16 @@ class Browser:
             if op != "snapshot":
                 target = s.find(ref)
                 try:
-                    locked = bool(await s.on_page())
+                    locked = await s.locked()
                     info = await target.evaluate(ONE, timeout=3000)
                     changes = op == "type" or await target.evaluate(CHANGES_FORM, timeout=3000)
                     if locked and changes:
                         raise WorkerError("the owner approved this form as it was, so it cannot be changed now. "
                                           "You can click buttons and links")
+                    if op == "type":
+                        s.count(text)
+                        if s.had_secret:
+                            s.check_typed()
                     if op == "click":
                         await target.click(timeout=8000)
                     elif info["type"] == "select":
@@ -268,7 +297,7 @@ class Browser:
     async def describe(self, id: str, refs: list[str]) -> dict:
         s = self.get(id)
         async with s.lock:
-            return (await s.describe(refs))[0]
+            return {**(await s.describe(refs))[0], "had_secret": s.had_secret}
 
     async def fill(self, id: str, print: str, values: dict[str, list[str]]) -> dict:
         """values: ref -> [item name, value]. Only if the page is still what the owner approved."""
@@ -281,6 +310,10 @@ class Browser:
                 texts = [fit(values[f["ref"]][1], f["max"], f["type"] == "textarea") for f in page["fields"]]
             except DoesNotFit:
                 raise WorkerError("a stored value does not fit in its field, so nothing was filled") from None
+            try:
+                s.document = await s._document()
+            except Error:
+                raise WorkerError("the page changed; take a new snapshot") from None
             s.had_secret = True
             for field, element, value in zip(page["fields"], elements, texts):
                 s.filled.append((element, field["ref"], values[field["ref"]][0]))   # before filling: fail closed

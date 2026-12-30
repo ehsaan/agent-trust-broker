@@ -12,4 +12,4 @@ async def run(worker: Worker, context: dict, values: dict[str, str]) -> dict:
     filled = await worker.call("fill", id=context["session"], print=context["print"],
                                values={ref: [item, values[item]] for ref, item in context["fields"].items()})
     return {**filled, "note": "Filled in. Take a snapshot, then submit with browser_click. "
-                              "The other fields on this page can no longer be changed."}
+                              "Nothing on this page can be changed any more, also not in later steps of it."}

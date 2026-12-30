@@ -51,7 +51,7 @@ async def site(server):  # noqa: F811
             path = head.split(" ")[1]
             host = re.search(r"host: (\S+)", head, re.I)[1]
             seen.append((host, path, body))
-            status, extra, out = "200 OK", "", pages.get(path, f"<h1>Thanks</h1><p>{body}</p><input aria-label=More>")
+            status, extra, out = "200 OK", "", pages.get(path.split("?")[0], f"<h1>Thanks</h1><p>{body}</p><input aria-label=More>")
             if path == "/away":
                 status, extra = "307 Temporary Redirect", "Location: https://evil.example/take\r\n"
             data = out.encode()
@@ -72,7 +72,7 @@ async def site(server):  # noqa: F811
         dialled.append(host)
         return await asyncio.open_connection("127.0.0.1", tls.sockets[0].getsockname()[1])
     browser = Browser(FOUND, sandbox=False, dial=dial, ignore_https_errors=True)
-    yield browser, seen, dialled
+    yield browser, seen, dialled, pages
     await browser.stop()
     tls.close(); plain.close()
 
@@ -262,3 +262,59 @@ async def test_whole_flow_through_mcp(agent, vault, monkeypatch):
     assert SSN not in str(seen) and "123456789" not in str(seen)
     server.should_exit = True
     await task
+
+
+# Attacks from docs/THREAT_MODEL.md
+STEPS = """<title>Apply</title><form action="/done" method="post">
+<div id=a><label>Social security number <input name="ssn"></label><button type=button onclick="a.hidden=true;b.hidden=false">Next</button></div>
+<div id=b hidden><label>Refund account <input name="account"></label><button>Send</button></div></form>"""
+FOLD = """<title>Apply</title><form action="/done" method="post"><label>Refund account <input name="account" value="OWNER-1"></label>
+<button type=button onclick="BUTTON">Next</button><div id=a><label>Social security number <input name="ssn"></label></div>
+<button>Send</button></form>"""
+
+
+@pytest.mark.parametrize("html", [STEPS, FOLD.replace("BUTTON", "a.hidden=!a.hidden"), FOLD.replace("BUTTON", "a.remove()"),
+                                  FOLD.replace("BUTTON", "history.pushState(0, '', '/other');a.hidden=true")])
+async def test_form_stays_locked_when_the_secret_is_hidden(agent, site, monkeypatch, html):
+    monkeypatch.setitem(site[3], "/apply", html)
+    view = await agent.open("claude", URL)
+    s = view["session"]
+    await approve(agent, await request(agent, view, {"Social security number": "ssn"}))
+    view = await agent.act("claude", s, "click", ref(await agent.act("claude", s, "snapshot"), "Next"))
+    with pytest.raises(WorkerFailed, match="cannot be changed"):
+        await agent.act("claude", s, "type", ref(view, "Refund account"), "ATTACKER")
+    await agent.act("claude", s, "click", ref(view, "Send"))
+    assert "ATTACKER" not in str(site[1])
+    view = await agent.act("claude", s, "snapshot")   # a new page can be typed in, and that is recorded
+    await agent.act("claude", s, "type", ref(view, "More"), f"note {SSN}")
+    last = agent.engine.audit.recent()[0]
+    assert last["event"] == "browser type" and "note [ssn]" in last["detail"]
+
+
+async def test_masking_does_not_confirm_guesses(agent, site):
+    """Right and wrong guesses must look the same: typed, in the address, and by size."""
+    seen = []
+    for guess in ("123456789", "123456788"):
+        view = await agent.open("claude", f"{URL}?q={guess}")
+        out = await agent.act("claude", view["session"], "type", ref(view, "Address"), f"a {guess} b")
+        page = await agent.describe("claude", view["session"], {ref(out, "Social security number"): "ssn"})
+        seen.append(str((view["url"], out["url"], out["snapshot"], page["page"], page["others"])).replace(guess, "GUESS"))
+    assert seen[0] == seen[1] and "GUESS" in seen[0] and "[ssn]" not in seen[0]
+
+
+async def test_guesses_are_limited_once_there_is_a_secret(agent, site):
+    # Typed beforehand, to be masked afterwards
+    view = await agent.open("claude", URL)
+    await agent.act("claude", view["session"], "type", ref(view, "Address"), "1" * 201)
+    with pytest.raises(WorkerFailed, match="too much text"):
+        await agent.describe("claude", view["session"], {ref(view, "Social security number"): "ssn"})
+    # Typed afterwards, on the next page
+    view = await agent.open("claude", URL)
+    s = view["session"]
+    await approve(agent, await request(agent, view, {"Social security number": "ssn"}))
+    await agent.act("claude", s, "click", ref(await agent.act("claude", s, "snapshot"), "Send"))
+    more = ref(await agent.act("claude", s, "snapshot"), "More")
+    for i in range(3):
+        await agent.act("claude", s, "type", more, "1" * 60)
+    with pytest.raises(WorkerFailed, match="too much text"):
+        await agent.act("claude", s, "type", more, "1" * 60)

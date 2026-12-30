@@ -203,6 +203,10 @@ There is no button to turn it on.
 
 ## Added after phase 4
 
+- **The form lock and masking were tightened** after the threat model. An approved form stays locked until another page loads,
+  also when the filled fields are hidden. Pages are masked only once a private value was filled in, and such a session accepts a
+  limited amount of typed text, because masking otherwise confirms an agent's guesses.
+
 - **PDF forms from web chats.** Claude sends the form from its code sandbox to a one-time address. The sandbox's addresses are
   not published, so Caddy lets everyone use that one path while web access is on; the address itself is the permission.
   Otherwise the owner uploads the blank form on the approval site, and `list_documents` gives its name and fields. The rest is `fill_document` as before: approval, then a download for the owner only.

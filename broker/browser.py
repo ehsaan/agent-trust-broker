@@ -25,7 +25,11 @@ class Browser:
         return value
 
     def _view(self, out: dict) -> dict:
-        view = {k: self._clean(out[k]) for k in ("url", "title", "snapshot", "blocked_hosts")}
+        view = {k: out[k] for k in ("url", "title", "snapshot", "blocked_hosts")}
+        # Until a private value was filled in, the site cannot show one. Masking the page then would only
+        # tell the agent which of its own guesses are right.
+        if out.get("had_secret", False):
+            view = self._clean(view)
         if len(view["snapshot"]) > MAX_TEXT:   # after redaction: a cut could split a value
             view["snapshot"] = view["snapshot"][:MAX_TEXT] + "\n(the rest of the page is not shown)"
         return view
@@ -55,7 +59,8 @@ class Browser:
             raise Denied("the text is too long")
         out = await self.engine.worker.call("act", id=session, op=op, ref=ref, text=text)
         if out["had_secret"] and op != "snapshot":
-            self.engine.audit.write(f"browser {op}", client, element=out["did"], now_at=out["url"])
+            self.engine.audit.write(f"browser {op}", client, element=out["did"], now_at=out["url"],
+                                    **({"text": text} if op == "type" else {}))
         return self._view(out)
 
     async def describe(self, client: str, session: str, fields: dict[str, str]) -> dict:
@@ -63,6 +68,8 @@ class Browser:
         if not 1 <= len(fields) <= MAX_FIELDS:
             raise Denied(f"name 1 to {MAX_FIELDS} fields")
         page = await self.engine.worker.call("describe", id=session, refs=list(fields))
+        if not page.pop("had_secret"):
+            return page   # nothing to hide yet, and cleaning would change the size, which the agent can notice
         # The fingerprint covers the original text; what is shown and logged is cleaned.
         return {**page, "page": self._clean(page["page"]), "others": self._clean(page["others"])}
 

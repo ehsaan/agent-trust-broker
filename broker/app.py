@@ -143,7 +143,9 @@ def create(vault: Vault, engine: Engine, provider=None) -> FastMCP:
     async def browser_type(session: str, ref: str, text: str) -> dict:
         """Set a field to text that is not private, or choose an option of a list by its name.
 
-        Do this before browser_fill_secret: after it, the rest of the form can no longer be changed.
+        Do this before browser_fill_secret: after it, nothing on that page can be changed until another page loads.
+        If the page has several steps, go through them first, then go back to fill in the private fields.
+        A session with private values allows 4000 typed characters, of which 200 digits.
         """
         return await attempt(browser.act(client(), session, "type", ref, text))
 
