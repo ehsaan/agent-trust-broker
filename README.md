@@ -209,3 +209,7 @@ The installer pins the browser. To update it, change `playwright` in `requiremen
 `setup-trust.sh`. Do this regularly: old browsers have known holes.
 
 Use fake secrets only. After changing `requirements.in`, run `pip-compile --generate-hashes --strip-extras`.
+
+## Disclaimer
+
+This is a personal project. The views, code, and opinions expressed here are my own and do not represent those of my current or past employers.
